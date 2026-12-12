@@ -1,0 +1,403 @@
+{
+ "rows": 159258,
+ "cut": "2023-09-01",
+ "rules": {
+  "A": {
+   "name": "Trend-only baseline",
+   "train": {
+    "trades": 11721,
+    "hit": 75.6,
+    "avg": 1.137,
+    "median": 4.75,
+    "pf": 1.45,
+    "worst": -71.6,
+    "loss10": 10.2,
+    "avg_days": 14.1,
+    "avg_dip": -7.0
+   },
+   "test": {
+    "trades": 8823,
+    "hit": 71.8,
+    "avg": 0.973,
+    "median": 4.75,
+    "pf": 1.38,
+    "worst": -47.4,
+    "loss10": 11.0,
+    "avg_days": 15.2,
+    "avg_dip": -7.0
+   },
+   "test_vs_base_90ci": null,
+   "test_portfolio": {
+    "cagr": 26.6,
+    "max_dd": -15.1,
+    "total": 116.4
+   }
+  },
+  "B": {
+   "name": "Original 'Suitable now' (\u22657 of 9 incl. 1 & 4)",
+   "train": {
+    "trades": 4243,
+    "hit": 76.7,
+    "avg": 1.228,
+    "median": 4.75,
+    "pf": 1.48,
+    "worst": -68.0,
+    "loss10": 10.4,
+    "avg_days": 13.7,
+    "avg_dip": -7.3
+   },
+   "test": {
+    "trades": 3471,
+    "hit": 73.5,
+    "avg": 1.087,
+    "median": 4.75,
+    "pf": 1.43,
+    "worst": -46.9,
+    "loss10": 10.7,
+    "avg_days": 14.6,
+    "avg_dip": -7.2
+   },
+   "test_vs_base_90ci": [
+    -0.132,
+    0.354
+   ],
+   "test_portfolio": {
+    "cagr": 17.7,
+    "max_dd": -20.1,
+    "total": 70.2
+   }
+  },
+  "C": {
+   "name": "Original relaxed (trend, \u22655 of 9, base rate not failing)",
+   "train": {
+    "trades": 11267,
+    "hit": 75.5,
+    "avg": 1.12,
+    "median": 4.75,
+    "pf": 1.44,
+    "worst": -71.6,
+    "loss10": 10.2,
+    "avg_days": 14.1,
+    "avg_dip": -7.0
+   },
+   "test": {
+    "trades": 8625,
+    "hit": 72.0,
+    "avg": 0.975,
+    "median": 4.75,
+    "pf": 1.38,
+    "worst": -47.4,
+    "loss10": 11.0,
+    "avg_days": 15.1,
+    "avg_dip": -7.0
+   },
+   "test_vs_base_90ci": [
+    -0.181,
+    0.186
+   ],
+   "test_portfolio": {
+    "cagr": 23.8,
+    "max_dd": -21.0,
+    "total": 101.2
+   }
+  },
+  "D": {
+   "name": "Drop headroom (trend, \u22655 of other 8)",
+   "train": {
+    "trades": 11495,
+    "hit": 75.5,
+    "avg": 1.125,
+    "median": 4.75,
+    "pf": 1.44,
+    "worst": -71.6,
+    "loss10": 10.2,
+    "avg_days": 14.1,
+    "avg_dip": -7.0
+   },
+   "test": {
+    "trades": 8744,
+    "hit": 71.8,
+    "avg": 0.961,
+    "median": 4.75,
+    "pf": 1.38,
+    "worst": -47.4,
+    "loss10": 11.0,
+    "avg_days": 15.2,
+    "avg_dip": -7.0
+   },
+   "test_vs_base_90ci": [
+    -0.197,
+    0.169
+   ]
+  },
+  "E": {
+   "name": "Trend + Volume",
+   "train": {
+    "trades": 8771,
+    "hit": 75.9,
+    "avg": 1.145,
+    "median": 4.75,
+    "pf": 1.45,
+    "worst": -71.6,
+    "loss10": 10.0,
+    "avg_days": 13.9,
+    "avg_dip": -7.1
+   },
+   "test": {
+    "trades": 6516,
+    "hit": 72.2,
+    "avg": 1.051,
+    "median": 4.75,
+    "pf": 1.42,
+    "worst": -47.4,
+    "loss10": 10.6,
+    "avg_days": 15.1,
+    "avg_dip": -7.0
+   },
+   "test_vs_base_90ci": [
+    -0.126,
+    0.271
+   ]
+  },
+  "F": {
+   "name": "Trend + Volume + Backdrop",
+   "train": {
+    "trades": 5341,
+    "hit": 75.3,
+    "avg": 1.484,
+    "median": 4.75,
+    "pf": 1.68,
+    "worst": -47.5,
+    "loss10": 8.8,
+    "avg_days": 14.4,
+    "avg_dip": -6.4
+   },
+   "test": {
+    "trades": 5044,
+    "hit": 71.6,
+    "avg": 1.075,
+    "median": 4.75,
+    "pf": 1.44,
+    "worst": -41.8,
+    "loss10": 10.3,
+    "avg_days": 15.2,
+    "avg_dip": -6.7
+   },
+   "test_vs_base_90ci": [
+    -0.105,
+    0.305
+   ]
+  },
+  "G": {
+   "name": "Trend + Volume + Rel. strength",
+   "train": {
+    "trades": 6320,
+    "hit": 76.1,
+    "avg": 1.105,
+    "median": 4.75,
+    "pf": 1.42,
+    "worst": -71.6,
+    "loss10": 10.3,
+    "avg_days": 13.8,
+    "avg_dip": -7.3
+   },
+   "test": {
+    "trades": 4803,
+    "hit": 73.0,
+    "avg": 1.167,
+    "median": 4.75,
+    "pf": 1.48,
+    "worst": -47.4,
+    "loss10": 10.1,
+    "avg_days": 14.8,
+    "avg_dip": -6.9
+   },
+   "test_vs_base_90ci": [
+    -0.034,
+    0.416
+   ]
+  },
+  "H": {
+   "name": "Trend + Volume + Momentum",
+   "train": {
+    "trades": 6638,
+    "hit": 75.2,
+    "avg": 1.13,
+    "median": 4.75,
+    "pf": 1.45,
+    "worst": -68.0,
+    "loss10": 9.9,
+    "avg_days": 14.1,
+    "avg_dip": -6.9
+   },
+   "test": {
+    "trades": 5108,
+    "hit": 71.8,
+    "avg": 0.963,
+    "median": 4.75,
+    "pf": 1.38,
+    "worst": -56.9,
+    "loss10": 10.8,
+    "avg_days": 15.2,
+    "avg_dip": -6.9
+   },
+   "test_vs_base_90ci": [
+    -0.217,
+    0.195
+   ]
+  },
+  "I": {
+   "name": "Weighted (vol\u00d72, headroom\u00d70) \u2265 5.5",
+   "train": {
+    "trades": 11688,
+    "hit": 75.6,
+    "avg": 1.143,
+    "median": 4.75,
+    "pf": 1.45,
+    "worst": -71.6,
+    "loss10": 10.2,
+    "avg_days": 14.1,
+    "avg_dip": -7.0
+   },
+   "test": {
+    "trades": 8813,
+    "hit": 71.8,
+    "avg": 0.97,
+    "median": 4.75,
+    "pf": 1.38,
+    "worst": -47.4,
+    "loss10": 11.0,
+    "avg_days": 15.2,
+    "avg_dip": -7.0
+   },
+   "test_vs_base_90ci": [
+    -0.18,
+    0.177
+   ]
+  },
+  "J": {
+   "name": "Weighted (vol\u00d72, headroom\u00d70) \u2265 6.5",
+   "train": {
+    "trades": 11407,
+    "hit": 75.5,
+    "avg": 1.138,
+    "median": 4.75,
+    "pf": 1.45,
+    "worst": -71.6,
+    "loss10": 10.1,
+    "avg_days": 14.1,
+    "avg_dip": -7.0
+   },
+   "test": {
+    "trades": 8680,
+    "hit": 71.8,
+    "avg": 0.963,
+    "median": 4.75,
+    "pf": 1.38,
+    "worst": -47.4,
+    "loss10": 11.0,
+    "avg_days": 15.1,
+    "avg_dip": -7.0
+   },
+   "test_vs_base_90ci": [
+    -0.187,
+    0.172
+   ]
+  },
+  "K": {
+   "name": "Weighted (vol\u00d72, headroom\u00d70) \u2265 7.5",
+   "train": {
+    "trades": 10022,
+    "hit": 75.3,
+    "avg": 1.079,
+    "median": 4.75,
+    "pf": 1.42,
+    "worst": -71.6,
+    "loss10": 10.3,
+    "avg_days": 14.1,
+    "avg_dip": -7.1
+   },
+   "test": {
+    "trades": 7957,
+    "hit": 71.7,
+    "avg": 0.933,
+    "median": 4.75,
+    "pf": 1.36,
+    "worst": -47.4,
+    "loss10": 11.1,
+    "avg_days": 15.2,
+    "avg_dip": -7.0
+   },
+   "test_vs_base_90ci": [
+    -0.23,
+    0.149
+   ]
+  },
+  "L": {
+   "name": "Trend + Volume, headroom not passing",
+   "train": {
+    "trades": 6960,
+    "hit": 75.1,
+    "avg": 1.128,
+    "median": 4.75,
+    "pf": 1.45,
+    "worst": -71.6,
+    "loss10": 9.6,
+    "avg_days": 14.3,
+    "avg_dip": -6.8
+   },
+   "test": {
+    "trades": 5342,
+    "hit": 71.8,
+    "avg": 1.002,
+    "median": 4.75,
+    "pf": 1.4,
+    "worst": -56.9,
+    "loss10": 10.7,
+    "avg_days": 15.3,
+    "avg_dip": -6.8
+   },
+   "test_vs_base_90ci": [
+    -0.183,
+    0.243
+   ]
+  },
+  "M": {
+   "name": "Trend + Volume + Backdrop, headroom not passing",
+   "train": {
+    "trades": 4196,
+    "hit": 74.5,
+    "avg": 1.491,
+    "median": 4.75,
+    "pf": 1.7,
+    "worst": -47.5,
+    "loss10": 8.4,
+    "avg_days": 14.7,
+    "avg_dip": -6.1
+   },
+   "test": {
+    "trades": 3983,
+    "hit": 70.9,
+    "avg": 1.024,
+    "median": 4.75,
+    "pf": 1.42,
+    "worst": -36.2,
+    "loss10": 10.2,
+    "avg_days": 15.6,
+    "avg_dip": -6.6
+   },
+   "test_vs_base_90ci": [
+    -0.162,
+    0.28
+   ],
+   "test_portfolio": {
+    "cagr": 22.8,
+    "max_dd": -15.7,
+    "total": 95.6
+   }
+  }
+ },
+ "chosen": "M",
+ "success": false,
+ "n_beat_base_test": 7
+}

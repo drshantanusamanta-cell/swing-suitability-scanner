@@ -1,6 +1,6 @@
 """
 Swing Suitability Scanner — NSE
-Scans a watchlist with the 10-check swing scorecard (6–8% move in ~3 months)
+Scans a watchlist with the 10-check swing scorecard (+target% move in ~3 months; target and stop loss are settings)
 and narrows it down to: Suitable now / Suitable on trigger / Not suitable.
 
 © Dr Shantanu Samanta · Research, not investment advice.
@@ -23,8 +23,8 @@ import symbols as sym
 st.set_page_config(page_title="Swing Suitability Scanner", page_icon="🎯", layout="wide")
 
 GREEN, AMBER, RED, NAVY, BLUE = "#1e8e3e", "#e8a317", "#d93025", "#1a2b4c", "#1a73e8"
-STATUS_BG = {"pass": "#d7f2dd", "borderline": "#fff1c7", "fail": "#fbd9d6"}
-STATUS_ICON = {"pass": "✅", "borderline": "⚠️", "fail": "❌"}
+STATUS_BG = {"pass": "#d7f2dd", "borderline": "#fff1c7", "fail": "#fbd9d6", "n/a": "#eceff3"}
+STATUS_ICON = {"pass": "✅", "borderline": "⚠️", "fail": "❌", "n/a": "➖"}
 VERDICT_COL = {"Suitable now": GREEN, "Suitable on trigger": AMBER, "Not suitable": RED, "Error": "#777"}
 
 SAMPLE = "SARDAEN, GPIL, SHYAMMETL, JINDALSTEL, NTPC, JSWENERGY, TATAPOWER, HAL, BEL, LT, INFY, HDFCBANK, ICICIBANK, SUNPHARMA, TITAN"
@@ -179,6 +179,10 @@ def parse_upload(file) -> tuple[list[str], dict]:
     return dfh.parse_watchlist(raw), extras
 
 
+def rules() -> se.Rules:
+    return st.session_state.get("rules", se.DEFAULT_RULES)
+
+
 def run_scan(symbols: list[str], extras: dict, auto_sector: bool, fetch_events: bool, event_min_pass: int):
     nifty, vix = market_context()
     if nifty.empty:
@@ -198,12 +202,12 @@ def run_scan(symbols: list[str], extras: dict, auto_sector: bool, fetch_events: 
         sec_name = ex.get("sector") or (cached_sector(s) if auto_sector else "")
         sec = sector_series(sec_name) if sec_name else None
         gate = st.session_state.get("gate", {})
-        r = se.analyse(s, df, nifty, vix, sec, sec_name, results_date=ex.get("results"), **gate)
+        r = se.analyse(s, df, nifty, vix, sec, sec_name, results_date=ex.get("results"), rules=rules(), **gate)
         # Phase 2: look up results / ex-div dates only for promising names (saves time on big lists)
         if r.ok and fetch_events and not ex.get("results") and r.passes >= event_min_pass:
             res_d, exd = cached_events(s)
             if res_d or exd:
-                r = se.analyse(s, df, nifty, vix, sec, sec_name, results_date=res_d, exdiv_date=exd, **gate)
+                r = se.analyse(s, df, nifty, vix, sec, sec_name, results_date=res_d, exdiv_date=exd, rules=rules(), **gate)
         results.append(r)
     prog.empty()
     return results
@@ -223,7 +227,7 @@ def style_table(df: pd.DataFrame):
     sty = df.style.map(cell, subset=check_cols).map(vcell, subset=["Verdict"])
     fmt = {c: (lambda v: f"{STATUS_ICON.get(v, '')} {v}" if isinstance(v, str) else "") for c in check_cols}
     fmt.update({k: f for k, f in {"Close": "{:.2f}", "% below 52WH": "{:+.1f}%", "Stop": "{:.2f}", "Stop %": "{:.1f}",
-                                  "T +6%": "{:.2f}", "T +8%": "{:.2f}", "Pass": "{:.0f}", "Border": "{:.0f}",
+                                  "Target": "{:.2f}", "R:R": "{:.2f}", "Pass": "{:.0f}", "Border": "{:.0f}",
                                   "Fail": "{:.0f}"}.items() if k in df.columns})
     sty = sty.format(fmt, na_rep="")
     return sty
@@ -233,7 +237,7 @@ def verdict_banner(r: se.ScanResult):
     col = VERDICT_COL.get(r.verdict, "#777")
     st.markdown(
         f"<div class='vbox' style='background:{col}'><b style='font-size:1.25rem'>{r.symbol} — {r.verdict}</b>"
-        f"<br>Score {r.passes}/10 passed · {r.borderlines} borderline · {r.fails} failed · Confidence {r.confidence}"
+        f"<br>Score {r.passes}/{r.n_checks} passed · {r.borderlines} borderline · {r.fails} failed · Confidence {r.confidence}"
         f" · Close ₹{r.close:,.2f} ({r.pct_below_52wh:+.1f}% vs 52W high) · data to {r.last_date}</div>",
         unsafe_allow_html=True)
 
@@ -266,11 +270,12 @@ def levels_table(r: se.ScanResult):
         ["Mode", "<b>Enter now</b>" if lv.mode == "now" else "<b>Wait for trigger</b>"],
         ["Trigger", lv.trigger],
         ["Entry zone", f"₹{lv.entry_low:,.2f} – ₹{lv.entry_high:,.2f}"],
-        ["Stop (daily close)", f"<span style='color:{RED}'>₹{lv.stop:,.2f} ({-lv.stop_pct:.1f}%)</span>"],
-        ["Target +6% / +8%", f"<span style='color:{GREEN}'>₹{lv.target6:,.2f} / ₹{lv.target8:,.2f}</span>"],
-        ["Reward : risk", f"{lv.rr6:.2f} at +6% · {lv.rr8:.2f} at +8%"],
-        ["Resistance inside band", ", ".join(f"₹{x:,.1f}" for x in lv.resist_in_band) or "None"],
-        ["Time stop", lv.time_stop],
+        ["Stop (daily close)", (f"<span style='color:{RED}'>₹{lv.stop:,.2f} ({-lv.stop_pct:.1f}%)</span>"
+                                if lv.stop == lv.stop else "None — stop loss is off")],
+        [f"Target +{lv.target_pct:g}%", f"<span style='color:{GREEN}'><b>₹{lv.target:,.2f}</b></span> (whole position)"],
+        ["Reward : risk", f"{lv.rr:.2f}" if lv.rr == lv.rr else "n/a without a stop"],
+        ["Resistance before target", ", ".join(f"₹{x:,.1f}" for x in lv.resist_in_band) or "None"],
+        ["Time exit", lv.time_stop],
     ]
     st.markdown(_html_table(["Level", "Value"], rows, ["35%", "65%"]), unsafe_allow_html=True)
 
@@ -288,13 +293,14 @@ def chart(r: se.ScanResult, df: pd.DataFrame):
     for n, c in ((20, "#7b61ff"), (50, BLUE), (200, "#333")):
         fig.add_trace(go.Scatter(x=d.index, y=d[f"d{n}"], name=f"{n} DMA", line=dict(width=1.3, color=c)), 1, 1)
     x0, x1 = d.index[-30], d.index[-1] + pd.Timedelta(days=90)
-    fig.add_shape(type="rect", x0=d.index[-1], x1=x1, y0=lv.target6, y1=lv.target8, fillcolor=GREEN, opacity=0.18, line_width=0, row=1, col=1)
+    fig.add_shape(type="rect", x0=d.index[-1], x1=x1, y0=lv.target * 0.998, y1=lv.target * 1.002, fillcolor=GREEN, opacity=0.5, line_width=0, row=1, col=1)
     fig.add_shape(type="rect", x0=x0, x1=x1, y0=lv.entry_low, y1=lv.entry_high, fillcolor=BLUE, opacity=0.25, line_width=0, row=1, col=1)
-    fig.add_hline(y=lv.stop, line=dict(color=RED, dash="dash"), annotation_text=f"Stop {lv.stop:.1f}", row=1, col=1)
+    if lv.stop == lv.stop:
+        fig.add_hline(y=lv.stop, line=dict(color=RED, dash="dash"), annotation_text=f"Stop {lv.stop:.1f}", row=1, col=1)
     fig.add_hline(y=r.metrics["hi52"], line=dict(color="#999", dash="dot"), annotation_text="52W high", row=1, col=1)
     if lv.trigger_price:
         fig.add_hline(y=lv.trigger_price, line=dict(color=AMBER, width=2), annotation_text=f"Trigger {lv.trigger_price:.1f}", row=1, col=1)
-    fig.add_annotation(x=x1, y=lv.target8, text="+6–8% band", showarrow=False, xanchor="right", yanchor="bottom",
+    fig.add_annotation(x=x1, y=lv.target, text=f"Target +{lv.target_pct:g}%", showarrow=False, xanchor="right", yanchor="bottom",
                        font=dict(color=GREEN), row=1, col=1)
     fig.add_trace(go.Bar(x=d.index, y=d["volume"], name="Volume", marker_color="#9db4d6"), 2, 1)
     fig.add_trace(go.Scatter(x=d.index, y=d["rsi"], name="RSI 14", line=dict(color="#7b61ff")), 3, 1)
@@ -314,7 +320,9 @@ def live_strip(r: se.ScanResult, quote: dict):
     if lv.trigger_price:
         parts.append(f"vs trigger {lv.trigger_price:,.1f}: {(ltp / lv.trigger_price - 1) * 100:+.1f}%")
     parts.append(f"vs entry zone {lv.entry_low:,.1f}–{lv.entry_high:,.1f}")
-    parts.append(f"vs stop {lv.stop:,.1f}: {(ltp / lv.stop - 1) * 100:+.1f}%")
+    if lv.stop == lv.stop:
+        parts.append(f"vs stop {lv.stop:,.1f}: {(ltp / lv.stop - 1) * 100:+.1f}%")
+    parts.append(f"vs target {lv.target:,.1f}: {(ltp / lv.target - 1) * 100:+.1f}%")
     st.markdown(f"<div style='background:#e8f0fe;border-left:5px solid {BLUE};padding:8px 12px;border-radius:6px;"
                 f"margin-bottom:8px'>📡 " + " · ".join(parts) +
                 "<br><span class='small'>Checks use daily closes; the live price is for monitoring the levels.</span></div>",
@@ -352,11 +360,23 @@ def detail_view(r: se.ScanResult, df: pd.DataFrame, quote=None, sources=None, no
 # 5. Main ----------------------------------------------------------------
 def main():
     st.title("🎯 Swing Suitability Scanner — NSE")
-    st.caption("Ten evidence checks for a **6–8% swing within ~3 months**. Scans a watchlist and narrows it to "
+    ru = rules()
+    st.caption(f"Ten evidence checks for a **+{ru.target:g}% swing within ~3 months** "
+               f"({'stop loss on' if ru.use_stop else 'no stop loss'} — change in the sidebar). Scans a watchlist and narrows it to "
                "**Suitable now**, **Suitable on trigger** or **Not suitable**, with entry, stop, target and reward:risk.")
 
     with st.sidebar:
         st.header("⚙️ Settings")
+        st.markdown("**Trade settings**")
+        tgt = st.number_input("Profit target %", 2.0, 15.0, 5.0, 0.5,
+                              help="The whole position exits here. Headroom, volatility and base-rate checks scale with it.")
+        use_stop = st.toggle("Use stop loss", value=False,
+                             help="Off: trades exit only at the target, at the 30-session time exit (if not up 40% of the target) "
+                                  "or after 63 sessions. On: daily-close stop at support, reward:risk ≥ 1.75 required (check 5).")
+        st.session_state["rules"] = se.Rules(float(tgt), bool(use_stop))
+        if not use_stop:
+            st.caption("⚠️ Without a stop, single trades can lose 20–30%+ before the time exit — see the Backtest tab.")
+        st.divider()
         fetch_events = st.toggle("Look up results / ex-div dates", value=True,
                                  help="Only for stocks scoring at least the minimum below, to keep big scans fast.")
         event_min = st.slider("…for stocks with at least N passes", 0, 10, 4)
@@ -494,7 +514,7 @@ def main():
                     if acts:
                         exd = min(date.fromisoformat(a["exDate"]) for a in acts)
                     r = se.analyse(chosen, df, nifty, vix, sec, sec_name, res_d, exd,
-                                   **st.session_state.get("gate", {}))
+                                   rules=rules(), **st.session_state.get("gate", {}))
                     detail_view(r, df, quote, sources, notes, acts)
 
     # ---- Backtest ----
@@ -503,27 +523,28 @@ def main():
 
     # ---- Method ----
     with tab_help:
+        ru = rules()
         st.markdown("""
-### The 10 checks
-| # | Check | Supportive for a 6–8% swing |
+### The 10 checks (current settings: {lbl})
+| # | Check | Supportive for a +{T:g}% swing |
 |---|---|---|
 | 1 | **Trend** | Close > 50 DMA > 200 DMA, 50 DMA rising |
 | 2 | **Momentum** | RSI(14) 50–68 (>68 extended, <45 weak) |
 | 3 | **Relative strength** | 3-month return beats NIFTY (and sector index), lead widening |
-| 4 | **Headroom** | ≥ 8% to the nearest ceiling (swing highs, falling DMAs, 52W high) or a fresh 52W breakout on volume |
-| 5 | **Stop distance** | Logical support ≤ 4% away but outside 1.5×ATR noise |
-| 6 | **Volatility fit** | 1σ 3-month move ≥ 8% and ATR ≤ 3.5% |
+| 4 | **Headroom** | ≥ {T:g}% to the nearest ceiling (swing highs, falling DMAs, 52W high) or a fresh 52W breakout on volume |
+| 5 | **Stop distance** | {c5} |
+| 6 | **Volatility fit** | {c6} |
 | 7 | **Volume** | Up-day volume > down-day volume (20 sessions) |
-| 8 | **Base rate** | In 2 years, ≥ 55% of trend sessions hit +7% before −4% within 63 sessions |
+| 8 | **Base rate** | In 2 years, ≥ 55% of trend sessions hit +{T:g}%{c8} within 63 sessions |
 | 9 | **Event risk** | No results inside the first 3 weeks |
 | 10 | **Market backdrop** | NIFTY above its 50 DMA; India VIX < 20 and not spiking |
 
-**Verdict** — *Suitable now*: ≥ 7 passes including checks 1, 4 and 5 ·
-*Suitable on trigger*: trend passes, ≥ 5 passes, base rate not failing — wait for the stated trigger ·
-*Not suitable*: everything else.
+**Verdict** — *Suitable now*: ≥ 70% of the scored checks pass, including {core} ·
+*Suitable on trigger*: trend passes, ≥ 50% pass, base rate not failing — wait for the stated trigger ·
+*Not suitable*: everything else. {na}
 
-**Levels** are arithmetic from past prices: entry zone, trigger, stop (daily-close basis, capped at 4.5%),
-+6% / +8% targets from the entry midpoint, and reward:risk.
+**Levels** are arithmetic from past prices: entry zone, trigger, {lvl_stop}one target at +{T:g}% for the whole position,
+and a time exit (not up {tg:.1f}% after 30 sessions) with a hard exit at 63 sessions.
 
 **Data sources**
 - **Yahoo Finance** (yfinance): NSE daily OHLCV, NIFTY 50, NSE sector indices, India VIX, results/ex-dividend calendar — all scans.
@@ -533,7 +554,16 @@ def main():
 - The watchlist / NIFTY 500 scan and the weekly backtest use Yahoo only (speed and consistency).
 
 Results dates from Yahoo can be missing or stale — always confirm on the NSE filing.
-""")
+""".format(
+            lbl=ru.label(), T=ru.target, tg=ru.time_gain,
+            c5=(f"Logical support ≤ {ru.max_stop:.1f}% away (reward:risk ≥ 1.75) but outside 1.5×ATR noise"
+                if ru.use_stop else "Not scored — stop loss is off"),
+            c6=(f"1σ 3-month move ≥ {ru.target:g}% and ATR ≤ {ru.atr_max:.1f}%" if ru.use_stop
+                else f"1σ 3-month move ≥ {ru.target:g}%"),
+            c8=(f" before −{ru.max_stop:.1f}%" if ru.use_stop else ""),
+            core=("checks 1, 4 and 5" if ru.use_stop else "checks 1 and 4"),
+            na=("" if ru.use_stop else "With the stop off, check 5 is shown as n/a and the score is out of 9."),
+            lvl_stop=(f"stop (daily close, capped at {ru.stop_cap:.1f}%), " if ru.use_stop else "no stop loss, ")))
 
     st.divider()
     st.caption("© Dr Shantanu Samanta · Research, not investment advice. I am not a SEBI-registered advisor. "

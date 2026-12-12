@@ -39,10 +39,12 @@ def main():
     ap.add_argument("--workers", type=int, default=max(1, (os.cpu_count() or 2)))
     ap.add_argument("--limit", type=int, default=0, help="test on the first N symbols only")
     ap.add_argument("--max-pos", type=int, default=10)
+    ap.add_argument("--target", type=float, default=5.0, help="profit target %%")
+    ap.add_argument("--stop", action="store_true", help="use the stop loss (default: off)")
     a = ap.parse_args()
 
     t0 = time.time()
-    cfg = bt.BTConfig(step=a.step)
+    cfg = bt.BTConfig(step=a.step, target=a.target, use_stop=a.stop)
     syms, extras = dfh.load_constituents()
     if a.limit:
         syms = syms[: a.limit]

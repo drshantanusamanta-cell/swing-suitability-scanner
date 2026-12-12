@@ -1,5 +1,6 @@
 """
-Swing Suitability Engine — 10-check scan for a 6–8% swing over ~3 months (63 sessions).
+Swing Suitability Engine — 10-check scan for a +target% swing (default 5%) over ~3 months (63 sessions).
+The profit target and stop-loss use are settings (Rules); every target-dependent threshold scales with them.
 
 Framework-agnostic: no Streamlit imports here, so the same engine can sit behind
 a Streamlit UI today or a FastAPI + React front-end later.
@@ -8,6 +9,7 @@ a Streamlit UI today or a FastAPI + React front-end later.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field, asdict
 from datetime import date, datetime, timedelta
 from typing import Optional
@@ -18,10 +20,6 @@ import pandas as pd
 # ----------------------------------------------------------------------------
 # Parameters (all in one place so they can be tuned or exposed in a UI)
 # ----------------------------------------------------------------------------
-TARGET_LOW = 0.06
-TARGET_HIGH = 0.08
-BASE_TARGET = 0.07          # base-rate test: +7% ...
-BASE_STOP = 0.04            # ... before -4%
 HORIZON = 63                # ~3 months of sessions
 PIVOT_N = 5                 # pivot = highest/lowest of 5 bars each side
 MIN_BARS = 260              # need ~1 year for 200 DMA + 52W levels
@@ -31,7 +29,44 @@ CHECK_NAMES = [
     "Volatility fit", "Volume", "Base rate", "Event risk", "Market backdrop",
 ]
 
-PASS, BORDER, FAIL = "pass", "borderline", "fail"
+PASS, BORDER, FAIL, NA = "pass", "borderline", "fail", "n/a"
+
+
+@dataclass(frozen=True)
+class Rules:
+    """Trade settings. At target=7 with a stop, every threshold equals the original 6–8% checklist."""
+    target: float = 5.0           # % profit target — the whole position exits here
+    use_stop: bool = False        # daily-close stop loss on/off
+
+    @property
+    def max_stop(self) -> float:      # stop distance that keeps reward:risk >= 1.75
+        return self.target / 1.75
+
+    @property
+    def border_stop(self) -> float:   # reward:risk >= 1.25
+        return self.target / 1.25
+
+    @property
+    def stop_cap(self) -> float:      # stop never wider than this
+        return self.max_stop * 1.125
+
+    @property
+    def atr_max(self) -> float:       # ATR small enough that the stop sits outside daily noise
+        return 0.875 * self.max_stop
+
+    @property
+    def head_border(self) -> float:
+        return 0.75 * self.target
+
+    @property
+    def time_gain(self) -> float:     # time exit: not up this much after 30 sessions
+        return 0.4 * self.target
+
+    def label(self) -> str:
+        return f"+{self.target:g}% target, " + ("stop loss on" if self.use_stop else "no stop loss")
+
+
+DEFAULT_RULES = Rules()
 
 
 @dataclass
@@ -51,14 +86,13 @@ class Levels:
     entry_high: float
     trigger: str
     trigger_price: Optional[float]
-    stop: float
+    stop: float                    # NaN when the stop loss is off
     stop_pct: float
-    target6: float
-    target8: float
-    rr6: float
-    rr8: float
+    target: float
+    target_pct: float
+    rr: float                      # NaN when the stop loss is off
     resist_in_band: list = field(default_factory=list)
-    time_stop: str = "Exit/review if not up ~3% within 30 sessions; close by end of 63 sessions"
+    time_stop: str = ""
 
 
 @dataclass
@@ -78,13 +112,14 @@ class ScanResult:
     levels: Optional[Levels] = None
     change_conditions: list = field(default_factory=list)
     metrics: dict = field(default_factory=dict)
+    n_checks: int = 10
 
     def row(self) -> dict:
         """Flat dict for a results table."""
         d = {
             "Symbol": self.symbol,
             "Verdict": self.verdict if self.ok else "Error",
-            "Score": f"{self.passes}/10" if self.ok else "",
+            "Score": f"{self.passes}/{self.n_checks}" if self.ok else "",
             "Pass": self.passes, "Border": self.borderlines, "Fail": self.fails,
             "Confidence": self.confidence,
             "Close": round(self.close, 2) if self.ok else None,
@@ -97,9 +132,10 @@ class ScanResult:
             d.update({
                 "Entry": f"{lv.entry_low:.1f}–{lv.entry_high:.1f}",
                 "Trigger": lv.trigger,
-                "Stop": round(lv.stop, 2), "Stop %": round(lv.stop_pct, 1),
-                "T +6%": round(lv.target6, 2), "T +8%": round(lv.target8, 2),
-                "R:R 6/8": f"{lv.rr6:.2f} / {lv.rr8:.2f}",
+                "Stop": round(lv.stop, 2) if lv.stop == lv.stop else None,
+                "Stop %": round(lv.stop_pct, 1) if lv.stop_pct == lv.stop_pct else None,
+                "Target": round(lv.target, 2),
+                "R:R": round(lv.rr, 2) if lv.rr == lv.rr else None,
                 "Data to": self.last_date,
             })
         else:
@@ -140,8 +176,9 @@ def ret(series: pd.Series, k: int) -> float:
     return float(series.iloc[-1] / series.iloc[-1 - k] - 1)
 
 
-def base_rate(df: pd.DataFrame, lookback: int = 500) -> tuple[int, int, float, float]:
-    """Sessions passing check 1 (close>50DMA>200DMA) → +7% before −4% within 63 sessions."""
+def base_rate(df: pd.DataFrame, rules: Rules = DEFAULT_RULES, lookback: int = 500) -> tuple[int, int, float, float]:
+    """Sessions passing check 1 (close>50DMA>200DMA) → reached +target% within 63 sessions
+    (with the stop loss on: before falling target/1.75 %)."""
     c, h, l = df["close"].values, df["high"].values, df["low"].values
     d50, d200 = df["d50"].values, df["d200"].values
     start = max(0, len(df) - lookback - HORIZON)
@@ -153,8 +190,8 @@ def base_rate(df: pd.DataFrame, lookback: int = 500) -> tuple[int, int, float, f
         trials += 1
         e = c[i]
         hw, lw = h[i + 1:i + 1 + HORIZON], l[i + 1:i + 1 + HORIZON]
-        up = np.where(hw >= e * (1 + BASE_TARGET))[0]
-        dn = np.where(lw <= e * (1 - BASE_STOP))[0]
+        up = np.where(hw >= e * (1 + rules.target / 100))[0]
+        dn = np.where(lw <= e * (1 - rules.max_stop / 100))[0] if rules.use_stop else np.array([], dtype=int)
         if len(up) and (not len(dn) or up[0] < dn[0]):
             hits += 1
             days.append(up[0] + 1)
@@ -180,6 +217,7 @@ def analyse(
     base_caution: float = 0.40,
     base_blocks: bool = True,
     assume_event_clear: bool = False,
+    rules: Rules = DEFAULT_RULES,
 ) -> ScanResult:
     """
     df: daily OHLCV with DatetimeIndex and columns open, high, low, close, volume.
@@ -277,10 +315,11 @@ def analyse(
             res_levels = [x for x in res_levels if x > hi52 * 1.001]
         nearest = res_levels[0] if res_levels else None
         head = (nearest / close - 1) * 100 if nearest else float("inf")
-        if breakout or head >= 8:
-            s, r = PASS, ("Fresh 52W breakout on volume — blue sky" if breakout else "At least 8% clear room to the next ceiling")
-        elif head >= 6:
-            s, r = BORDER, "6–8% room — target band touches resistance"
+        T = rules.target
+        if breakout or head >= T:
+            s, r = PASS, ("Fresh 52W breakout on volume — blue sky" if breakout else f"At least {T:g}% clear room to the next ceiling")
+        elif head >= rules.head_border:
+            s, r = BORDER, f"{rules.head_border:.1f}–{T:g}% room — target touches resistance"
         else:
             s, r = FAIL, "Resistance inside the target — move likely stalls"
         htxt = f"Nearest overhead {nearest:.1f} ({head:+.1f}%)" if nearest else "No overhead resistance (at highs)"
@@ -299,25 +338,37 @@ def analyse(
         support = max(sup_cands) if sup_cands else lo52
         stop_pct = (close - support) / close * 100
         noise = 1.5 * atr_pct
-        if stop_pct <= 4 and stop_pct >= noise:
-            s, r = PASS, "Tight logical stop outside daily noise — R:R works"
-        elif stop_pct <= 4:
+        ms, bs = rules.max_stop, rules.border_stop
+        if not rules.use_stop:
+            s, r = NA, "Stop loss is off — not scored (support shown for reference)"
+        elif stop_pct <= ms and stop_pct >= noise:
+            s, r = PASS, f"Logical stop within {ms:.1f}% and outside daily noise — R:R ≥ 1.75"
+        elif stop_pct <= ms:
             s, r = BORDER, "Stop is tight but inside normal daily noise (< 1.5×ATR)"
-        elif stop_pct <= 5:
-            s, r = BORDER, "Stop 4–5% — R:R only ~1.4–1.6 at a 7% target"
+        elif stop_pct <= bs:
+            s, r = BORDER, f"Stop {ms:.1f}–{bs:.1f}% — R:R only 1.25–1.75 at a {T:g}% target"
         else:
-            s, r = FAIL, "Logical stop too far — R:R below 1.4"
+            s, r = FAIL, "Logical stop too far — R:R below 1.25"
         checks.append(Check(5, "Stop distance", f"Support {support:.1f} ({-stop_pct:.1f}%) | 1.5×ATR {noise:.1f}%", s, r))
 
         # 6 Volatility fit -----------------------------------------------------
         sig = float(np.log(C).diff().iloc[-60:].std() * np.sqrt(HORIZON) * 100)
-        ok_sig, ok_atr = sig >= 8, atr_pct <= 3.5
-        if ok_sig and ok_atr:
-            s, r = PASS, "Moves enough to reach 6–8% but not so wild a stop gets hit"
-        elif ok_sig or ok_atr:
-            s, r = BORDER, ("Too quiet for 6–8% in 3 months" if not ok_sig else "Very volatile — a 4% stop sits inside noise")
+        if rules.use_stop:
+            ok_sig, ok_atr = sig >= T, atr_pct <= rules.atr_max
+            if ok_sig and ok_atr:
+                s, r = PASS, f"Moves enough to reach {T:g}% but not so wild a stop gets hit"
+            elif ok_sig or ok_atr:
+                s, r = BORDER, (f"Too quiet for {T:g}% in 3 months" if not ok_sig
+                                else f"Very volatile — a {rules.max_stop:.1f}% stop sits inside noise")
+            else:
+                s, r = FAIL, "Volatility profile unsuited to the trade"
         else:
-            s, r = FAIL, "Volatility profile unsuited to the trade"
+            if sig >= T:
+                s, r = PASS, f"Typical 3-month move is large enough to reach {T:g}%"
+            elif sig >= 0.75 * T:
+                s, r = BORDER, f"A bit quiet for {T:g}% in 3 months"
+            else:
+                s, r = FAIL, f"Too quiet — {T:g}% would be an unusually large move"
         checks.append(Check(6, "Volatility fit", f"ATR {atr_pct:.2f}% | 1σ 3M move {sig:.1f}%", s, r))
 
         # 7 Volume --------------------------------------------------------------
@@ -334,18 +385,20 @@ def analyse(
         checks.append(Check(7, "Volume", f"Up/Down vol {ratio:.2f} | 20D/50D avg {vol20/vol50:.2f}", s, r))
 
         # 8 Base rate --------------------------------------------------------
-        trials, hits, rate, med = base_rate(df)
+        trials, hits, rate, med = base_rate(df, rules)
         if trials < 15:
             s, r = BORDER, "Too few trend sessions in 2 years to judge"
             vtxt = f"{trials} trend sessions — sample too small"
         else:
-            vtxt = f"{rate*100:.0f}% of {trials} sessions hit +7% before −4% (median {med:.0f} d)"
+            cond = f" before −{rules.max_stop:.1f}%" if rules.use_stop else ""
+            vtxt = f"{rate*100:.0f}% of {trials} sessions hit +{T:g}%{cond} within 63 sessions (median {med:.0f} d)"
             if rate >= base_pass:
-                s, r = PASS, "Historically, this stock's uptrends usually paid 7%"
+                s, r = PASS, f"Historically, this stock's uptrends usually paid {T:g}%"
             elif rate >= base_caution:
                 s, r = BORDER, "Coin-flip history for this setup"
             else:
-                s, r = FAIL, "History says this setup usually stopped out first"
+                s, r = FAIL, ("History says this setup usually stopped out first" if rules.use_stop
+                              else f"History says this setup usually did not reach {T:g}%")
         checks.append(Check(8, "Base rate", vtxt, s, r))
 
         # 9 Event risk -----------------------------------------------------------
@@ -389,25 +442,26 @@ def analyse(
 
         # Score / verdict ------------------------------------------------------
         st = {c.num: c.status for c in checks}
+        n_checks = sum(c.status != NA for c in checks)
         passes = sum(c.status == PASS for c in checks)
         borders = sum(c.status == BORDER for c in checks)
-        fails = 10 - passes - borders
-        core_ok = all(st[k] == PASS for k in (1, 4, 5))
-        if passes >= 7 and core_ok:
+        fails = n_checks - passes - borders
+        core_ok = all(st[k] == PASS for k in ((1, 4, 5) if rules.use_stop else (1, 4)))
+        if passes >= math.ceil(0.7 * n_checks) and core_ok:
             verdict = "Suitable now"
-        elif st[1] == PASS and passes >= 5 and not (base_blocks and st[8] == FAIL):
+        elif st[1] == PASS and passes >= math.ceil(0.5 * n_checks) and not (base_blocks and st[8] == FAIL):
             verdict = "Suitable on trigger"
         else:
             verdict = "Not suitable"
         if trials < 15:
             conf = "Low"
-        elif passes >= 8 or passes <= 3:
+        elif passes >= n_checks - 2 or passes <= 3:
             conf = "High"
         else:
             conf = "Medium"
 
         # Levels ------------------------------------------------------------------
-        levels = _levels(verdict, st, close, d20, d50, support, rsi14, res_levels, vol20, pl)
+        levels = _levels(verdict, st, close, d20, d50, support, rsi14, res_levels, vol20, pl, rules)
 
         changes = _change_conditions(st, levels, lo52, d50, results_date)
 
@@ -418,6 +472,7 @@ def analyse(
             metrics=dict(d20=d20, d50=d50, d200=d200, rsi=rsi14, atr_pct=atr_pct, hi52=hi52, lo52=lo52,
                          support=support, resistances=res_levels[:6], base_trials=trials, base_rate=rate,
                          vol20=vol20),
+            n_checks=n_checks,
         )
     except Exception as e:  # never crash a watchlist scan on one bad symbol
         return ScanResult(symbol, False, error=f"{type(e).__name__}: {e}")
@@ -427,7 +482,7 @@ def _fmt_vol(x: float) -> str:
     return f"{x / 1e7:.2f} crore" if x >= 1e7 else f"{x / 1e5:.1f} lakh"
 
 
-def _levels(verdict, st, close, d20, d50, support, rsi14, res_levels, vol20, pl) -> Levels:
+def _levels(verdict, st, close, d20, d50, support, rsi14, res_levels, vol20, pl, rules: Rules = DEFAULT_RULES) -> Levels:
     vol_req = f"volume > {_fmt_vol(1.5 * vol20)} shares (1.5x 20D avg)"
     lows = [v for _, v in pl]
     if verdict == "Suitable now":
@@ -444,7 +499,7 @@ def _levels(verdict, st, close, d20, d50, support, rsi14, res_levels, vol20, pl)
         trig = f"Daily close above {tp:.1f} with {vol_req}"
         below = [x for x in [d20, d50] + lows if x < lo * 0.985]
         stop = max(below) * 0.995 if below else lo * 0.955
-    elif d20 < close and (rsi14 > 68 or st[5] != PASS):
+    elif d20 < close and (rsi14 > 68 or (rules.use_stop and st[5] != PASS)):
         # room above but price is stretched / stop too far -> buy the pullback to the 20 DMA
         lo, hi = d20, d20 * 1.01
         tp, mode, kind = d20, "trigger", "pullback"
@@ -466,14 +521,19 @@ def _levels(verdict, st, close, d20, d50, support, rsi14, res_levels, vol20, pl)
         lo, hi = tp, tp * 1.01
         stop = support * 0.995
     mid = (lo + hi) / 2
-    if (mid - stop) / mid > 0.045 or stop >= mid:    # cap wide stops at 4.5%
-        stop = mid * 0.955
-    stop_pct = (mid - stop) / mid * 100
-    t6, t8 = mid * (1 + TARGET_LOW), mid * (1 + TARGET_HIGH)
-    risk = mid - stop
-    rr6, rr8 = (t6 - mid) / risk, (t8 - mid) / risk
-    in_band = [x for x in res_levels if mid < x <= t8]
-    return Levels(mode, kind, lo, hi, trig, tp, stop, stop_pct, t6, t8, rr6, rr8, in_band)
+    tgt = mid * (1 + rules.target / 100)
+    if rules.use_stop:
+        cap = rules.stop_cap / 100
+        if (mid - stop) / mid > cap or stop >= mid:    # cap wide stops
+            stop = mid * (1 - cap)
+        stop_pct = (mid - stop) / mid * 100
+        rr = (tgt - mid) / (mid - stop)
+    else:
+        stop = stop_pct = rr = float("nan")
+    in_band = [x for x in res_levels if mid < x <= tgt]
+    tstop = (f"Exit if not up {rules.time_gain:.1f}% within 30 sessions; close by the end of 63 sessions"
+             + ("" if rules.use_stop else " (no price stop)"))
+    return Levels(mode, kind, lo, hi, trig, tp, stop, stop_pct, tgt, rules.target, rr, in_band, tstop)
 
 
 def _change_conditions(st, lv: Levels, lo52, d50, results_date) -> list[str]:

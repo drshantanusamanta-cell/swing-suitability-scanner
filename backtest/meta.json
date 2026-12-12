@@ -1,10 +1,10 @@
 {
- "generated_utc": "2026-12-12 04:08 UTC",
+ "generated_utc": "2026-12-12 04:28 UTC",
  "universe": "NIFTY 500 (current constituents)",
  "stocks_tested": 497,
  "stocks_listed": 497,
  "evaluations": 159248,
- "trades": 24801,
+ "trades": 28219,
  "signal_start": "2018-12-12",
  "data_end": "2026-12-10",
  "years": 8,
@@ -14,16 +14,14 @@
   "cost_pct": 0.25,
   "max_chase_pct": 2.0,
   "time_stop_days": 30,
-  "time_stop_gain": 3.0,
   "horizon": 63,
-  "target1": 6.0,
-  "target2": 8.0,
-  "max_risk_pct": 4.5,
+  "target": 5.0,
+  "use_stop": false,
   "base_pass": 0.55,
   "base_caution": 0.4,
   "base_blocks": true
  },
  "errors": {},
- "runtime_s": 620,
+ "runtime_s": 585,
  "source": "Yahoo Finance (yfinance) daily OHLCV, NIFTY 50, NSE sector indices, India VIX"
 }

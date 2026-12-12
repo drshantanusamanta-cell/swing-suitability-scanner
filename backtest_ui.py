@@ -17,10 +17,11 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 BT_DIR = os.path.join(HERE, "backtest")
 GREEN, AMBER, RED, NAVY, BLUE, GREY = "#1e8e3e", "#e8a317", "#d93025", "#1a2b4c", "#1a73e8", "#6b7685"
 
-COLS = [("trades", "Trades", "{:.0f}"), ("win_rate", "Win %", "{:.1f}"), ("hit6", "Hit +6 %", "{:.1f}"),
-        ("hit8", "Hit +8 %", "{:.1f}"), ("avg_ret", "Avg net %", "{:+.2f}"), ("median_ret", "Median %", "{:+.2f}"),
-        ("avg_r", "Avg R", "{:+.2f}"), ("profit_factor", "Profit factor", "{:.2f}"), ("avg_days", "Avg days", "{:.1f}"),
-        ("stop_rate", "Stopped %", "{:.1f}"), ("worst", "Worst %", "{:+.1f}")]
+COLS = [("trades", "Trades", "{:.0f}"), ("hit", "Hit target %", "{:.1f}"), ("win_rate", "Win %", "{:.1f}"),
+        ("avg_ret", "Avg net %", "{:+.2f}"), ("median_ret", "Median %", "{:+.2f}"), ("avg_r", "Avg R", "{:+.2f}"),
+        ("profit_factor", "Profit factor", "{:.2f}"), ("avg_days", "Avg days", "{:.1f}"),
+        ("stop_rate", "Stop/time exits %", "{:.1f}"), ("avg_mae", "Avg worst dip %", "{:+.1f}"),
+        ("loss_10", "Lost ≥10 % (share)", "{:.1f}"), ("worst", "Worst %", "{:+.1f}")]
 
 
 @st.cache_data(show_spinner=False)
@@ -52,14 +53,15 @@ def _stats_table(rows: dict) -> None:
     st.dataframe(df.style.map(col_r, subset=["Avg R", "Avg net %"]), hide_index=True, width="stretch")
 
 
+
 def _verdict_text(g: dict) -> tuple[str, str]:
     sig, base = g.get("Signals combined", {}), g.get("Trend-only baseline", {})
     if not sig.get("trades"):
         return "No signal trades in the test window.", GREY
-    sr, br = sig.get("avg_r", 0), base.get("avg_r", 0)
+    sr, br = sig.get("avg_ret", 0), base.get("avg_ret", 0)   # % per trade after costs
     pf = sig.get("profit_factor") or 0
     edge = sr - br
-    if sr > 0.1 and pf >= 1.2 and edge > 0.05:
+    if sr > 0.4 and pf >= 1.2 and edge > 0.2:
         txt, col = "The checklist adds a positive edge over a plain trend-follower after costs.", GREEN
     elif sr > 0 and edge > 0:
         txt, col = "Small positive edge after costs: better than the trend-only baseline, but thin.", AMBER
@@ -67,8 +69,8 @@ def _verdict_text(g: dict) -> tuple[str, str]:
         txt, col = "Better than the trend-only baseline, but still loses money after costs on these exits.", AMBER
     else:
         txt, col = "No edge: the checklist did not beat a plain trend-follower after costs in this test.", RED
-    detail = (f" Signals: {sig['trades']} trades, avg {sr:+.2f}R, win {sig.get('win_rate')}%, profit factor "
-              f"{pf}. Trend-only baseline: {base.get('trades')} trades, avg {br:+.2f}R.")
+    detail = (f" Signals: {sig['trades']} trades, avg {sr:+.2f}% per trade, target hit {sig.get('hit')}%, profit factor "
+              f"{pf}, worst {sig.get('worst')}%. Trend-only baseline: {base.get('trades')} trades, avg {br:+.2f}%.")
     return txt + detail, col
 
 
@@ -79,6 +81,13 @@ def stored_results():
     mtime = os.path.getmtime(os.path.join(BT_DIR, "summary.json"))
     summary, meta, trades = _load(mtime)
     g = summary.get("groups", {})
+    cfg_ = meta.get("config", {})
+    stored = (float(cfg_.get("target", 5.0)), bool(cfg_.get("use_stop", False)))
+    ru = st.session_state.get("rules")
+    st.markdown(f"**Settings of this stored run:** +{stored[0]:g}% target, {'stop loss on' if stored[1] else 'no stop loss'}.")
+    if ru is not None and (ru.target, ru.use_stop) != stored:
+        st.warning("Your sidebar settings differ from this stored run. The single-stock backtest uses your sidebar settings; "
+                   "rerun `python run_backtest.py --target X [--stop]` to refresh the NIFTY 500 results for other settings.")
     st.caption(f"Universe: {meta.get('universe')} · {meta.get('stocks_tested')} stocks · "
                f"{meta.get('evaluations'):,} weekly evaluations · {meta.get('trades'):,} trades · signals from "
                f"{meta.get('signal_start')} to {meta.get('data_end')} · generated {meta.get('generated_utc')} "
@@ -94,8 +103,9 @@ def stored_results():
 
     st.subheader("1. Headline results (per trade, after costs)")
     _stats_table(g)
-    st.caption("R = net return ÷ initial risk (entry − stop). Avg R > 0 means the setup made money per unit risked. "
-               "Win % = trades closed with a net gain. Hit +6/+8 % = target reached before any exit.")
+    st.caption("Avg net % = average return per trade after costs (the main yardstick). Avg R = return ÷ initial risk, "
+               "only when the stop loss is on. Avg worst dip = how far, on average, trades fell below entry before exiting. "
+               "Lost ≥10 % = share of trades that lost 10% or more.")
 
     st.subheader("2. Portfolio view vs NIFTY 50")
     curves = summary.get("curves", {})
@@ -130,12 +140,12 @@ def stored_results():
     yr = []
     for y, v in summary.get("by_year", {}).items():
         s, b = v["signals"], v["baseline"]
-        yr.append({"Year": y, "Signal trades": s.get("trades", 0), "Signal avg R": s.get("avg_r"), "Signal win %": s.get("win_rate"),
-                   "Baseline trades": b.get("trades", 0), "Baseline avg R": b.get("avg_r"), "Baseline win %": b.get("win_rate")})
+        yr.append({"Year": y, "Signal trades": s.get("trades", 0), "Signal avg %": s.get("avg_ret"), "Signal hit %": s.get("hit"),
+                   "Baseline trades": b.get("trades", 0), "Baseline avg %": b.get("avg_ret"), "Baseline hit %": b.get("hit")})
     ydf = pd.DataFrame(yr)
     if not ydf.empty:
         st.dataframe(ydf.style.map(lambda v: f"color:{GREEN if v > 0 else RED}" if isinstance(v, (int, float)) and pd.notna(v) else "",
-                                   subset=["Signal avg R", "Baseline avg R"]).format(precision=2, na_rep="–"),
+                                   subset=["Signal avg %", "Baseline avg %"]).format(precision=2, na_rep="–"),
                      hide_index=True, width="stretch")
 
     st.subheader("6. Market regime at signal")
@@ -148,11 +158,11 @@ def stored_results():
     att = summary.get("attribution", {})
     if att:
         names = list(att)
-        pr = [att[n]["pass_avg_r"] for n in names]; orr = [att[n]["other_avg_r"] for n in names]
+        pr = [att[n].get("pass_avg_ret") for n in names]; orr = [att[n].get("other_avg_ret") for n in names]
         fig = go.Figure()
         fig.add_trace(go.Bar(y=names, x=pr, name="Check passed", orientation="h", marker_color=GREEN))
         fig.add_trace(go.Bar(y=names, x=orr, name="Borderline / failed", orientation="h", marker_color=RED))
-        fig.update_layout(paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="#f3fbf9", barmode="group", height=420, margin=dict(l=10, r=10, t=20, b=10), xaxis_title="Average R per trade",
+        fig.update_layout(paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="#f3fbf9", barmode="group", height=420, margin=dict(l=10, r=10, t=20, b=10), xaxis_title="Average net % per trade",
                           yaxis=dict(autorange="reversed"), legend=dict(orientation="h", y=1.06))
         st.plotly_chart(fig, width="stretch")
         st.caption("Measured on every trend-only baseline trade (all of which pass check 1). A check earns its place "
@@ -174,7 +184,7 @@ def stored_results():
     if symq:
         t = t[t.symbol.str.contains(symq, regex=False)]
     show = ["symbol", "industry", "setup", "passes", "signal_date", "entry_date", "entry", "stop", "risk_pct",
-            "exit_date", "exit", "exit_reason", "days", "ret_pct", "r_mult", "regime"]
+            "exit_date", "exit", "exit_reason", "days", "ret_pct", "mae_pct", "r_mult", "regime"]
     show = [c for c in show if c in t.columns]
     st.dataframe(t[show].sort_values("entry_date", ascending=False).head(2000), hide_index=True, width="stretch", height=420)
     st.download_button("⬇️ Download trade log (CSV)", t[show].to_csv(index=False).encode(), "backtest_trades.csv", "text/csv")
@@ -189,12 +199,14 @@ A no-look-ahead test (results identical when future data is removed) is part of 
 *On trigger*: the trigger is watched daily for {cfg.get('trigger_window')} sessions (breakout close on volume, pullback to the
 20 DMA that holds with a green day, or a close above the 50 DMA with it rising); entry at the next open; cancelled if price closes below the stop.
 
-**Exits** — half at +{cfg.get('target1')}%, half at +{cfg.get('target2')}% (limit fills; gap-ups fill at the open);
-stop on a daily close, exit next open (gaps cost what they cost); stop never wider than {cfg.get('max_risk_pct')}%;
-time stop after {cfg.get('time_stop_days')} sessions if not up {cfg.get('time_stop_gain')}%; hard exit after {cfg.get('horizon')} sessions.
+**Exits** — the whole position at +{cfg.get('target', 5)}% (limit fill; gap-ups fill at the open);
+{"daily-close stop at support, exit next open" if cfg.get('use_stop') else "no stop loss"};
+time exit after {cfg.get('time_stop_days')} sessions if not up {0.4 * float(cfg.get('target', 5)):.1f}%; hard exit after {cfg.get('horizon')} sessions.
 One position per stock at a time. Round-trip cost {cfg.get('cost_pct')}%.
 
 **Baseline** — a plain trend-follower: same dates, enters whenever check 1 passes, same exits. The checklist is only useful if it beats this.
+
+**Without a stop loss** individual trades can fall a long way before the time or hard exit — watch *Avg worst dip*, *Lost ≥10 %* and *Worst %*.
 
 **Limits** — (1) Survivorship bias: today's NIFTY 500 list is used for all years, so stocks that fell out of the index are missing;
 results are likely *better* than reality. (2) Check 9 (results dates) is assumed clear because historical results dates are patchy.
@@ -237,7 +249,9 @@ def single_stock(resolve_fn, sector_for, fill_fn=None):
             st.error(f"No price data for {chosen}.")
             return
         sec_name, sec = sector_for(chosen)
-        cfg = bt.BTConfig(cost_pct=cost, **{k: v for k, v in st.session_state.get("gate", {}).items()})
+        ru = st.session_state.get("rules")
+        extra = dict(target=ru.target, use_stop=ru.use_stop) if ru is not None else {}
+        cfg = bt.BTConfig(cost_pct=cost, **extra, **{k: v for k, v in st.session_state.get("gate", {}).items()})
         start = (pd.Timestamp.today() - pd.DateOffset(years=years)).strftime("%Y-%m-%d")
         trades, evals = bt.simulate_stock(chosen, df, nifty, vix, sec, sec_name, cfg, start)
         T = bt.trades_frame(trades)
@@ -245,7 +259,8 @@ def single_stock(resolve_fn, sector_for, fill_fn=None):
         st.info(f"{chosen}: no trades in {evals} evaluations.")
         return
     sig, base = T[T.book == "signal"], T[T.book == "baseline"]
-    st.success(f"{chosen}: {evals} weekly evaluations · {len(sig)} signal trades · {len(base)} trend-only trades")
+    st.success(f"{chosen}: {evals} weekly evaluations · {len(sig)} signal trades · {len(base)} trend-only trades "
+               f"· {cfg.rules.label()}")
     if notes:
         st.caption("Data: Yahoo Finance; NSE MCP nse-bhavcopy — " + "; ".join(notes))
     _stats_table({"Signals combined": bt.stats(sig), "Suitable now": bt.stats(sig[sig.setup == "Suitable now"]),
@@ -264,7 +279,7 @@ def single_stock(resolve_fn, sector_for, fill_fn=None):
                       title=f"{chosen} — signal trades (green = gain, red = loss; ▲ entry, ✕ exit)")
     st.plotly_chart(fig, width="stretch")
     show = ["setup", "passes", "signal_date", "entry_date", "entry", "stop", "exit_date", "exit", "exit_reason",
-            "days", "ret_pct", "r_mult", "regime"]
+            "days", "ret_pct", "mae_pct", "r_mult", "regime"]
     st.dataframe(sig[show].sort_values("entry_date", ascending=False), hide_index=True, width="stretch")
     st.download_button("⬇️ Download all trades (CSV)", T.to_csv(index=False).encode(), f"{chosen}_backtest.csv", "text/csv")
 

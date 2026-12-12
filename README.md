@@ -1,8 +1,10 @@
 # 🎯 Swing Suitability Scanner — NSE
 
 Scans a watchlist of NSE stocks with a **10-check swing scorecard** and narrows it down to
-**Suitable now**, **Suitable on trigger** or **Not suitable** for a **6–8% move within ~3 months**,
-with entry zone, trigger, stop, +6% / +8% targets and reward:risk for every stock.
+**Suitable now**, **Suitable on trigger** or **Not suitable** for a **+5% move within ~3 months**,
+with entry zone, trigger and target for every stock.
+The **profit target** (default 5%) and **stop loss** (default off) are sidebar settings, and every
+target-dependent check scales with them.
 
 © Dr Shantanu Samanta · Research, not investment advice.
 
@@ -48,9 +50,9 @@ No API keys or secrets are needed.
 - **Single stock:** type a symbol or company name. NSE's own servers fill missing or lagging sessions,
   flag upcoming dividend/bonus/split ex-dates and show the live price against your levels.
 - **Backtest:** the NIFTY 500 results are refreshed weekly by GitHub Actions. You can also backtest any one stock live.
-  Rules: entry at the next open, a daily-close stop exiting at the next open, half the position out at +6% and half at +8%,
-  a 30-session time stop, a 63-session hard exit and 0.25% round-trip cost. Results are compared with a trend-only
-  trader and with NIFTY.
+  Rules: entry at the next open; the whole position exits at the target (default +5%); optional daily-close stop
+  (default off); a time exit after 30 sessions if the trade isn't up 40% of the target; a 63-session hard exit; and
+  0.25% round-trip cost. Results are compared with a trend-only trader and with NIFTY.
   Known limits: today's NIFTY 500 list is used for every year (survivorship bias), and results dates aren't modelled.
 
 ## Running locally
@@ -59,8 +61,17 @@ pip install -r requirements.txt
 streamlit run app.py
 ```
 
+## Settings
+| Setting | Default | Effect |
+|---|---|---|
+| Profit target % | 5 | The whole position exits here. Headroom ≥ target, volatility (1σ 3-month move ≥ target) and base rate (+target within 63 sessions) scale with it |
+| Use stop loss | Off | Off: check 5 is n/a and the score is out of 9. On: stop at support, which must be within target ÷ 1.75 (reward:risk ≥ 1.75) and is capped at 1.125 × that |
+
+At a 7% target with the stop on, the stop thresholds (4.0% maximum stop, 4.5% cap, 3.5% ATR) and the base-rate test (+7% before −4%) are the same as the original checklist. Headroom and volatility now key to the single target, not the old 8% top of the band.
+
 ## Weekly backtest
-The workflow in `.github/workflows/weekly-backtest.yml` runs every Sunday and commits fresh `backtest/` files.
+The workflow in `.github/workflows/weekly-backtest.yml` runs every Sunday with the default settings (+5% target, no stop)
+and commits fresh `backtest/` files. For other settings run `python run_backtest.py --target 7 --stop` locally.
 Streamlit Cloud then redeploys automatically. To run it now, open **Actions → Weekly NIFTY 500 backtest → Run workflow**.
 
 ## Notes

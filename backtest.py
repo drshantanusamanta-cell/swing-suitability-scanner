@@ -5,7 +5,8 @@ Design rules (what makes it dependable):
   1. Point-in-time: on every evaluation date the SAME swing_engine.analyse() used by the live app
      is run on data sliced up to that date only — no future bar can influence a signal.
   2. Realistic fills: entries at the NEXT session's open; skipped if the open gaps too far above the
-     entry zone; stops are daily-close based and exit at the NEXT open (so gap-downs cost what they cost).
+     entry zone. The whole position exits at the profit target (default +5%; gap-ups fill at the open).
+     Optional stop loss (default OFF) is daily-close based and exits at the NEXT open.
   3. Costs: a round-trip cost (brokerage + STT + slippage) is deducted from every trade.
   4. Baselines: every result is compared with a naive "trend-only" trader (check 1 alone, same exits)
      and with NIFTY 50 buy-and-hold over the same window.
@@ -34,61 +35,51 @@ class BTConfig:
     trigger_window: int = 15      # sessions a trigger setup stays valid
     cost_pct: float = 0.25        # round-trip cost, % of position
     max_chase_pct: float = 2.0    # skip entry if next open > entry-zone top by more than this %
-    time_stop_days: int = 30      # review point ...
-    time_stop_gain: float = 3.0   # ... exit if not up this % by then
+    time_stop_days: int = 30      # time exit if not up rules.time_gain % by then
     horizon: int = 63             # hard exit after ~3 months
-    target1: float = 6.0          # half the position exits here (%)
-    target2: float = 8.0          # other half here (%)
-    max_risk_pct: float = 4.5     # stop never wider than this from the fill
+    target: float = 5.0           # whole position exits here (%)
+    use_stop: bool = False        # daily-close stop loss on/off
     base_pass: float = 0.55
     base_caution: float = 0.40
     base_blocks: bool = True
+
+    @property
+    def rules(self) -> se.Rules:
+        return se.Rules(self.target, self.use_stop)
 
 
 # ----------------------------------------------------------------------------
 # Trade simulation
 # ----------------------------------------------------------------------------
 def _simulate_exit(o, h, l, c, entry_idx: int, fill: float, stop: float, cfg: BTConfig) -> dict:
-    """Simulate exits from entry_idx (the entry bar, filled at its open). Returns exit info."""
+    """Simulate the exit from entry_idx (the entry bar, filled at its open).
+    stop = NaN means no stop loss. Returns exit info."""
     n = len(c)
-    t1, t2 = fill * (1 + cfg.target1 / 100), fill * (1 + cfg.target2 / 100)
-    legs = []                         # (fraction, price, idx, reason)
-    rem = [0.5, 0.5]                  # remaining halves for t1, t2
+    ru = cfg.rules
+    tgt = fill * (1 + ru.target / 100)
     last = min(entry_idx + cfg.horizon - 1, n - 1)
     mfe = mae = 0.0
+    px, idx, reason = c[last], last, "horizon"
     for k in range(entry_idx, last + 1):
         mfe = max(mfe, h[k] / fill - 1)
         mae = min(mae, l[k] / fill - 1)
-        # limit targets fill intraday (at the open if the bar gaps above them)
-        if rem[0] and h[k] >= t1:
-            legs.append((rem[0], max(t1, o[k]), k, "target +6%")); rem[0] = 0
-        if rem[1] and h[k] >= t2:
-            legs.append((rem[1], max(t2, o[k]), k, "target +8%")); rem[1] = 0
-        left = rem[0] + rem[1]
-        if not left:
+        if h[k] >= tgt:                                   # limit target fills intraday (open if gapped above)
+            px, idx, reason = max(tgt, o[k]), k, "target"
             break
         nxt = k + 1 if k + 1 < n else None
         px_next = o[nxt] if nxt is not None else c[k]
         idx_next = nxt if nxt is not None else k
-        # daily-close stop -> exit next open
-        if c[k] < stop:
-            legs.append((left, px_next, idx_next, "stop")); rem = [0, 0]; break
-        # time stop
-        held = k - entry_idx + 1
-        if held == cfg.time_stop_days and c[k] < fill * (1 + cfg.time_stop_gain / 100) and left == 1.0:
-            legs.append((left, px_next, idx_next, "time stop")); rem = [0, 0]; break
+        if cfg.use_stop and stop == stop and c[k] < stop:  # daily-close stop -> next open
+            px, idx, reason = px_next, idx_next, "stop"
+            break
+        if k - entry_idx + 1 == cfg.time_stop_days and c[k] < fill * (1 + ru.time_gain / 100):
+            px, idx, reason = px_next, idx_next, "time exit"
+            break
         if k == last:
-            if last == n - 1 and entry_idx + cfg.horizon - 1 > n - 1:
-                legs.append((left, c[k], k, "open")); rem = [0, 0]
-            else:
-                legs.append((left, c[k], k, "horizon")); rem = [0, 0]
-    gross = sum(f * (p / fill - 1) for f, p, _, _ in legs)
-    exit_idx = max(i for _, _, i, _ in legs)
-    reasons = [r for _, _, _, r in legs]
-    reason = "open" if "open" in reasons else (reasons[-1] if len(set(reasons)) == 1 else " + ".join(dict.fromkeys(reasons)))
-    avg_exit = sum(f * p for f, p, _, _ in legs)
-    return dict(gross=gross, exit_idx=exit_idx, exit_price=avg_exit, reason=reason, mfe=mfe, mae=mae,
-                hit6=any(r == "target +6%" for r in reasons), hit8=any(r == "target +8%" for r in reasons))
+            reason = "open" if (last == n - 1 and entry_idx + cfg.horizon - 1 > n - 1) else "horizon"
+            px, idx = c[k], k
+    return dict(gross=px / fill - 1, exit_idx=idx, exit_price=px, reason=reason, mfe=mfe, mae=mae,
+                hit=reason == "target")
 
 
 def _trigger_fires(kind: str, j: int, lv, c, l, v, d50, vol20: float, touched: list) -> bool:
@@ -153,7 +144,7 @@ def simulate_stock(symbol: str, df: pd.DataFrame, nifty: pd.Series, vix: Optiona
         sub = df.iloc[: i + 1]
         r = se.analyse(symbol, sub, nifty, vix, sector, sector_name, today=dates[i].date(),
                        base_pass=cfg.base_pass, base_caution=cfg.base_caution, base_blocks=cfg.base_blocks,
-                       assume_event_clear=True)
+                       assume_event_clear=True, rules=cfg.rules)
         evals += 1
         if not r.ok:
             continue
@@ -174,7 +165,7 @@ def simulate_stock(symbol: str, df: pd.DataFrame, nifty: pd.Series, vix: Optiona
         # ---- baseline book: trend check alone, same exits ----
         if i > busy_base and r.checks[0].status == se.PASS:
             fill = o[i + 1]
-            stop = r.metrics["support"] * 0.995
+            stop = r.metrics["support"] * 0.995 if cfg.use_stop else float("nan")
             t = _make_trade(symbol, "baseline", r, i, i + 1, fill, stop, o, h, l, c, dates, cfg, nifty, n50)
             if t:
                 trades.append(t); busy_base = t["_exit_idx"]
@@ -184,9 +175,12 @@ def simulate_stock(symbol: str, df: pd.DataFrame, nifty: pd.Series, vix: Optiona
 def _make_trade(symbol, book, r, sig_idx, entry_idx, fill, stop, o, h, l, c, dates, cfg, nifty, n50) -> Optional[dict]:
     if not np.isfinite(fill) or fill <= 0:
         return None
-    floor_ = fill * (1 - cfg.max_risk_pct / 100)
-    if not (floor_ <= stop < fill * 0.99):       # stop missing / above fill / too wide -> standard 4.5%
-        stop = floor_
+    if cfg.use_stop:
+        floor_ = fill * (1 - cfg.rules.stop_cap / 100)
+        if not (floor_ <= stop < fill * 0.99):   # stop missing / above fill / too wide -> capped stop
+            stop = floor_
+    else:
+        stop = float("nan")
     ex = _simulate_exit(o, h, l, c, entry_idx, fill, stop, cfg)
     # a >30% overnight jump while holding is almost always an unadjusted split / bonus / demerger in the
     # price feed, not a tradeable move -> keep the trade in the log but exclude it from all statistics
@@ -194,7 +188,7 @@ def _make_trade(symbol, book, r, sig_idx, entry_idx, fill, stop, o, h, l, c, dat
     jumps = [abs(o[k] / c[k - 1] - 1) for k in range(max(lo_, 1), hi_ + 1) if c[k - 1] > 0]
     if jumps and max(jumps) > 0.30:
         ex["reason"] = "excluded: >30% gap (likely corporate action)"
-    risk = (fill - stop) / fill
+    risk = (fill - stop) / fill if cfg.use_stop else float("nan")
     net = ex["gross"] - cfg.cost_pct / 100
     sig_date = dates[sig_idx]
     nf = nifty[nifty.index <= sig_date]
@@ -204,11 +198,11 @@ def _make_trade(symbol, book, r, sig_idx, entry_idx, fill, stop, o, h, l, c, dat
         setup=("Suitable now" if r.verdict == "Suitable now" else f"On trigger ({r.levels.kind})") if book == "signal" else "Trend-only",
         verdict=r.verdict, passes=r.passes,
         signal_date=sig_date.date(), entry_date=dates[entry_idx].date(), entry=round(fill, 2),
-        stop=round(stop, 2), risk_pct=round(risk * 100, 2),
+        stop=round(stop, 2) if stop == stop else None, risk_pct=round(risk * 100, 2) if risk == risk else None,
         exit_date=dates[ex["exit_idx"]].date(), exit=round(ex["exit_price"], 2), exit_reason=ex["reason"],
         days=int(ex["exit_idx"] - entry_idx + 1), ret_pct=round(net * 100, 2),
-        r_mult=round(net / risk, 2) if risk > 0 else np.nan,
-        hit6=ex["hit6"], hit8=ex["hit8"], mfe_pct=round(ex["mfe"] * 100, 2), mae_pct=round(ex["mae"] * 100, 2),
+        r_mult=round(net / risk, 2) if risk == risk and risk > 0 else np.nan,
+        hit=ex["hit"], mfe_pct=round(ex["mfe"] * 100, 2), mae_pct=round(ex["mae"] * 100, 2),
         regime=regime, year=sig_date.year, _exit_idx=ex["exit_idx"],
     )
     for ch in r.checks:
@@ -231,12 +225,16 @@ def stats(t: pd.DataFrame) -> dict:
         return dict(trades=0)
     wins, losses = t.loc[t.ret_pct > 0, "ret_pct"], t.loc[t.ret_pct <= 0, "ret_pct"]
     pf = wins.sum() / -losses.sum() if losses.sum() < 0 else np.inf
+    r = pd.to_numeric(t.r_mult, errors="coerce")
     return dict(
         trades=int(len(t)), win_rate=round((t.ret_pct > 0).mean() * 100, 1),
-        hit6=round(t.hit6.mean() * 100, 1), hit8=round(t.hit8.mean() * 100, 1),
+        hit=round(t.hit.astype(bool).mean() * 100, 1),
         avg_ret=round(t.ret_pct.mean(), 2), median_ret=round(t.ret_pct.median(), 2),
-        avg_r=round(t.r_mult.mean(), 2), profit_factor=round(pf, 2) if np.isfinite(pf) else None,
-        avg_days=round(t.days.mean(), 1), stop_rate=round(t.exit_reason.str.contains("stop").mean() * 100, 1),
+        avg_r=round(r.mean(), 2) if r.notna().any() else None,
+        profit_factor=round(pf, 2) if np.isfinite(pf) else None,
+        avg_days=round(t.days.mean(), 1),
+        stop_rate=round(t.exit_reason.astype(str).str.contains("stop|time").mean() * 100, 1),
+        avg_mae=round(t.mae_pct.mean(), 2), loss_10=round((t.ret_pct <= -10).mean() * 100, 1),
         worst=round(t.ret_pct.min(), 2), best=round(t.ret_pct.max(), 2),
     )
 
@@ -309,9 +307,9 @@ def summarise(trades: pd.DataFrame, nifty: pd.Series, max_pos: int = 10) -> dict
             continue
         p, f_ = closed[closed[col] == se.PASS], closed[closed[col] != se.PASS]
         attr[f"{k}. {se.CHECK_NAMES[k-1]}"] = dict(
-            pass_n=int(len(p)), pass_avg_r=round(p.r_mult.mean(), 3) if len(p) else None,
+            pass_n=int(len(p)), pass_avg_ret=round(p.ret_pct.mean(), 3) if len(p) else None,
             pass_win=round((p.ret_pct > 0).mean() * 100, 1) if len(p) else None,
-            other_n=int(len(f_)), other_avg_r=round(f_.r_mult.mean(), 3) if len(f_) else None,
+            other_n=int(len(f_)), other_avg_ret=round(f_.ret_pct.mean(), 3) if len(f_) else None,
             other_win=round((f_.ret_pct > 0).mean() * 100, 1) if len(f_) else None)
     out["attribution"] = attr
     # portfolios vs NIFTY
