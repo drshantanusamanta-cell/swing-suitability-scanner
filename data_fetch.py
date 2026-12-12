@@ -4,6 +4,7 @@ Kept separate from the engine so the source can be swapped (e.g. Dhan API) later
 """
 from __future__ import annotations
 
+import os
 import re
 from datetime import date, datetime
 from typing import Optional
@@ -19,14 +20,26 @@ SECTOR_INDEX = {
     "NIFTY BANK": "^NSEBANK", "NIFTY IT": "^CNXIT", "NIFTY METAL": "^CNXMETAL",
     "NIFTY AUTO": "^CNXAUTO", "NIFTY PHARMA": "^CNXPHARMA", "NIFTY FMCG": "^CNXFMCG",
     "NIFTY ENERGY": "^CNXENERGY", "NIFTY REALTY": "^CNXREALTY", "NIFTY INFRA": "^CNXINFRA",
-    "NIFTY PSU BANK": "^CNXPSUBANK", "NIFTY MEDIA": "^CNXMEDIA", "NIFTY FIN SERVICE": "NIFTY_FIN_SERVICE.NS",
+    "NIFTY PSU BANK": "^CNXPSUBANK", "NIFTY FIN SERVICE": "NIFTY_FIN_SERVICE.NS",
+    "NIFTY CONSUMPTION": "^CNXCONSUM",
 }
+# NSE 'Industry' (as in the official NIFTY 500 list) → nearest sector index available on Yahoo.
+# Industries without a live Yahoo index (Chemicals, Services, Textiles, Media, Diversified) use NIFTY only.
+INDUSTRY_TO_INDEX = {
+    "Financial Services": "NIFTY FIN SERVICE", "Capital Goods": "NIFTY INFRA", "Healthcare": "NIFTY PHARMA",
+    "Automobile and Auto Components": "NIFTY AUTO", "Fast Moving Consumer Goods": "NIFTY FMCG",
+    "Information Technology": "NIFTY IT", "Consumer Services": "NIFTY CONSUMPTION",
+    "Metals & Mining": "NIFTY METAL", "Power": "NIFTY ENERGY", "Oil Gas & Consumable Fuels": "NIFTY ENERGY",
+    "Consumer Durables": "NIFTY CONSUMPTION", "Realty": "NIFTY REALTY", "Construction": "NIFTY INFRA",
+    "Construction Materials": "NIFTY INFRA", "Telecommunication": "NIFTY INFRA",
+}
+NIFTY500_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "nifty500_constituents.csv")
 # yfinance 'sector' → nearest NSE sector index (used only when auto-detect is on)
 YF_SECTOR_MAP = {
     "Basic Materials": "NIFTY METAL", "Technology": "NIFTY IT", "Financial Services": "NIFTY FIN SERVICE",
     "Consumer Cyclical": "NIFTY AUTO", "Healthcare": "NIFTY PHARMA", "Consumer Defensive": "NIFTY FMCG",
     "Energy": "NIFTY ENERGY", "Utilities": "NIFTY ENERGY", "Real Estate": "NIFTY REALTY",
-    "Industrials": "NIFTY INFRA", "Communication Services": "NIFTY MEDIA",
+    "Industrials": "NIFTY INFRA", "Communication Services": "NIFTY INFRA",
 }
 
 
@@ -127,3 +140,25 @@ def get_yf_sector(symbol: str) -> str:
         return YF_SECTOR_MAP.get(sec, "")
     except Exception:
         return ""
+
+
+def load_constituents(path: str = NIFTY500_FILE) -> tuple[list[str], dict]:
+    """
+    Read an NSE index constituents file (Company Name, Industry, Symbol, Series, ISIN Code).
+    Returns (symbols, extras) where extras[symbol] = {"sector": index name, "industry": ..., "name": ...}.
+    """
+    df = pd.read_csv(path)
+    df.columns = [c.strip() for c in df.columns]
+    if "Series" in df.columns:
+        # keep equities (EQ, BE trade-for-trade); drop REITs / InvITs (RR, IV)
+        df = df[~df["Series"].astype(str).str.strip().str.upper().isin(["RR", "IV"])]
+    syms, extras = [], {}
+    for _, r in df.iterrows():
+        sym = clean_symbol(r["Symbol"])
+        if not sym or sym in extras:
+            continue
+        ind = str(r.get("Industry", "")).strip()
+        syms.append(sym)
+        extras[sym] = {"sector": INDUSTRY_TO_INDEX.get(ind, ""), "industry": ind,
+                       "name": str(r.get("Company Name", "")).strip()}
+    return syms, extras

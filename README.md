@@ -14,6 +14,7 @@ with entry zone, trigger, stop, +6% / +8% targets and reward:risk for every stoc
 | `swing_engine.py` | The 10 checks, verdict and levels. Contains no Streamlit code, so a FastAPI + React front-end can reuse it |
 | `data_fetch.py` | Yahoo Finance data (NSE prices, NIFTY 50, sector indices, India VIX, results dates) |
 | `symbols.py` | Symbol picker: an exact symbol opens directly, otherwise you get a list of probable scrips |
+| `nifty500_constituents.csv` | Default watchlist: the NSE NIFTY 500 list (same file as the Forward Matrix app, 8 Dec 2026). Industry sets each stock's sector index |
 | `sample_watchlist.csv` | Example upload with the optional `sector_index` and `results_date` columns |
 | `requirements.txt` | Python packages |
 | `.streamlit/config.toml` | Theme |
@@ -32,7 +33,9 @@ No API keys or secrets are needed.
 3. Add the new URL to your `streamlit-keep-awake` list so the app doesn't sleep.
 
 ## Using it
-- **Watchlist scan:** paste symbols (`SARDAEN`, `NSE:SARDAEN` and `SARDAEN.NS` all work), or upload a CSV with a
+- **Default watchlist: NIFTY 500.** Optionally filter by industry. A full scan takes about 2–4 minutes and is cached for an hour.
+  After each NSE rebalance, replace `nifty500_constituents.csv` with NSE's new file (same columns).
+- **Your own list:** paste symbols (`SARDAEN`, `NSE:SARDAEN` and `SARDAEN.NS` all work), or upload a CSV with a
   `symbol` column, or a TradingView watchlist `.txt` export. Optional CSV columns:
   - `sector_index`: for example `NIFTY METAL`. Enables relative strength against the sector.
   - `results_date`: `dd-mm-yyyy`. Overrides Yahoo's date, which can be missing or stale.

@@ -60,6 +60,11 @@ def cached_sector(symbol: str) -> str:
 
 
 @st.cache_data(ttl=24 * 3600, show_spinner=False)
+def cached_nifty500():
+    return dfh.load_constituents()
+
+
+@st.cache_data(ttl=24 * 3600, show_spinner=False)
 def cached_master() -> pd.DataFrame:
     return sym.load_master()
 
@@ -96,6 +101,10 @@ def parse_upload(file) -> tuple[list[str], dict]:
                 ex = {}
                 if "sector_index" in cols and pd.notna(r[cols["sector_index"]]):
                     ex["sector"] = str(r[cols["sector_index"]]).upper().strip()
+                elif "industry" in cols and pd.notna(r[cols["industry"]]):
+                    ind = str(r[cols["industry"]]).strip()
+                    ex["sector"] = dfh.INDUSTRY_TO_INDEX.get(ind, "")
+                    ex["industry"] = ind
                 if "results_date" in cols and pd.notna(r[cols["results_date"]]):
                     try:
                         ex["results"] = pd.to_datetime(r[cols["results_date"]], dayfirst=True).date()
@@ -290,16 +299,30 @@ def main():
 
     # ---- Watchlist scan ----
     with tab_scan:
-        c1, c2 = st.columns([3, 2])
-        with c1:
+        try:
+            n500_syms, n500_extras = cached_nifty500()
+        except Exception as e:
+            n500_syms, n500_extras = [], {}
+            st.warning(f"NIFTY 500 list not found ({e}). Paste or upload a watchlist instead.")
+        source = st.radio("Watchlist", ["NIFTY 500 (default)", "Paste symbols", "Upload file"], horizontal=True,
+                          index=0 if n500_syms else 1)
+        text, up = "", None
+        if source.startswith("NIFTY 500"):
+            inds = sorted({v["industry"] for v in n500_extras.values() if v.get("industry")})
+            pick_inds = st.multiselect(f"Industries ({len(n500_syms)} stocks in the list — leave empty to scan all)", inds)
+            st.caption("Full NIFTY 500 scan takes about 2–4 minutes on Streamlit Cloud; results are cached for an hour.")
+        elif source == "Paste symbols":
             text = st.text_area("Symbols (comma / new line; `NSE:XXX` and `.NS` accepted)", SAMPLE, height=110)
-        with c2:
-            up = st.file_uploader("…or upload a watchlist (CSV with `symbol` column, or TradingView .txt export)",
-                                  type=["csv", "txt"])
-            st.caption("Optional CSV columns: `sector_index` (e.g. NIFTY METAL), `results_date` (dd-mm-yyyy).")
+        else:
+            up = st.file_uploader("CSV with a `symbol` column (NSE index files with `Symbol, Industry` work too), "
+                                  "or a TradingView .txt export", type=["csv", "txt"])
+            st.caption("Optional CSV columns: `sector_index` (e.g. NIFTY METAL) or `Industry`, `results_date` (dd-mm-yyyy).")
         if st.button("🚀 Scan watchlist", type="primary"):
-            if up is not None:
-                symbols, extras = parse_upload(up)
+            if source.startswith("NIFTY 500"):
+                symbols = [s_ for s_ in n500_syms if not pick_inds or n500_extras[s_]["industry"] in pick_inds]
+                extras = {s_: dict(n500_extras[s_]) for s_ in symbols}
+            elif source == "Upload file":
+                symbols, extras = parse_upload(up) if up is not None else ([], {})
             else:
                 symbols, extras = dfh.parse_watchlist(text), {}
             if not symbols:
@@ -308,6 +331,7 @@ def main():
                 with st.spinner(f"Scanning {len(symbols)} stocks…"):
                     try:
                         st.session_state["scan_symbols"] = tuple(symbols)
+                        st.session_state["scan_extras"] = extras
                         st.session_state["results"] = run_scan(symbols, extras, auto_sector, fetch_events, event_min)
                         st.session_state["scan_time"] = datetime.now().strftime("%d %b %Y %H:%M")
                     except Exception as e:
@@ -335,6 +359,9 @@ def main():
                                   default=default)
             min_score = f2.slider("Minimum passes", 0, 10, 0)
             table = pd.DataFrame([r.row() for r in results])
+            ex_all = st.session_state.get("scan_extras", {})
+            if any(v.get("industry") for v in ex_all.values()):
+                table.insert(1, "Industry", table["Symbol"].map(lambda x: ex_all.get(x, {}).get("industry", "")))
             order = {"Suitable now": 0, "Suitable on trigger": 1, "Not suitable": 2, "Error": 3}
             table["_o"] = table["Verdict"].map(order)
             table = table.sort_values(["_o", "Pass", "Border"], ascending=[True, False, False]).drop(columns="_o")
