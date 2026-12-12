@@ -13,7 +13,9 @@ import plotly.graph_objects as go
 import streamlit as st
 from plotly.subplots import make_subplots
 
+import backtest_ui
 import data_fetch as dfh
+import nse_mcp as nse
 import swing_engine as se
 import symbols as sym
 
@@ -34,7 +36,7 @@ st.markdown(f"""
 div[data-testid="stMetricValue"] {{font-size:1.4rem}}
 table.sc {{width:100%;border-collapse:collapse;font-size:0.88rem;table-layout:fixed}}
 table.sc th {{background:{NAVY};color:white;padding:6px 8px;text-align:left}}
-table.sc td {{border-bottom:1px solid #e3e8f0;padding:6px 8px;vertical-align:top;word-wrap:break-word}}
+table.sc td {{background:#ffffff;border-bottom:1px solid #d6e6e2;padding:6px 8px;vertical-align:top;word-wrap:break-word}}
 </style>""", unsafe_allow_html=True)
 
 
@@ -67,6 +69,66 @@ def cached_nifty500():
 @st.cache_data(ttl=24 * 3600, show_spinner=False)
 def cached_master() -> pd.DataFrame:
     return sym.load_master()
+
+
+# ---- NSE MCP (single-company scans only; never the watchlist / NIFTY 500 scan) ----
+@st.cache_data(ttl=3600, show_spinner=False)
+def nse_fill_stock(symbol: str, yf_df):
+    return nse.fill_stock(symbol, yf_df)
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def nse_fill_index(name: str, yf_s):
+    return nse.fill_index(name, yf_s)
+
+
+@st.cache_data(ttl=6 * 3600, show_spinner=False)
+def nse_actions(symbol: str):
+    try:
+        return nse.upcoming_actions(symbol)
+    except Exception:
+        return []
+
+
+@st.cache_data(ttl=60, show_spinner=False)
+def nse_quote(symbol: str):
+    return nse.live_quote(symbol)
+
+
+def sector_for(symbol: str):
+    """Sector index for one stock: NIFTY 500 industry mapping first, Yahoo sector as fallback."""
+    try:
+        _, ex = cached_nifty500()
+        name = ex.get(symbol, {}).get("sector", "")
+    except Exception:
+        name = ""
+    name = name or cached_sector(symbol)
+    return name, (sector_series(name) if name else None)
+
+
+def single_company(symbol: str):
+    """Yahoo first, NSE bhavcopy fills gaps, NSE corporate actions for events, cm-market live quote."""
+    sources = ["Yahoo Finance (yfinance): daily OHLCV, NIFTY 50, India VIX, sector index, results date"]
+    notes = []
+    df, n_stock = nse_fill_stock(symbol, cached_prices((symbol,)).get(symbol))
+    nifty, vix = market_context()
+    nifty, n1 = nse_fill_index("Nifty 50", nifty if len(nifty) else None)
+    vix, n2 = nse_fill_index("India VIX", vix if len(vix) else None)
+    notes += n_stock + n1 + n2
+    acts = nse_actions(symbol)
+    sources.append("NSE MCP nse-bhavcopy: end-of-day bars to fill gaps, split/bonus factors, upcoming corporate actions")
+    quote = nse_quote(symbol)
+    if quote:
+        sources.append("NSE MCP cm-market: live / last traded price")
+    return df, nifty, vix, acts, quote, sources, notes
+
+
+def bt_fill(symbol: str, df, nifty, vix):
+    """Gap-filler for the single-stock backtest (NSE bhavcopy appends sessions Yahoo has not published)."""
+    df, a = nse_fill_stock(symbol, df)
+    nifty, b = nse_fill_index("Nifty 50", nifty if nifty is not None and len(nifty) else None)
+    vix, c = nse_fill_index("India VIX", vix if vix is not None and len(vix) else None)
+    return df, nifty, vix, a + b + c
 
 
 def market_context():
@@ -238,17 +300,36 @@ def chart(r: se.ScanResult, df: pd.DataFrame):
     fig.add_trace(go.Scatter(x=d.index, y=d["rsi"], name="RSI 14", line=dict(color="#7b61ff")), 3, 1)
     for y, c in ((70, RED), (50, "#999"), (45, AMBER)):
         fig.add_hline(y=y, line=dict(color=c, width=0.8, dash="dot"), row=3, col=1)
-    fig.update_layout(height=640, xaxis_rangeslider_visible=False, margin=dict(l=10, r=10, t=30, b=10),
+    fig.update_layout(paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="#f3fbf9", height=640, xaxis_rangeslider_visible=False, margin=dict(l=10, r=10, t=30, b=10),
                       legend=dict(orientation="h", y=1.04), title=f"{r.symbol} — 9 months daily, next ~3 months shaded")
     fig.update_xaxes(range=[d.index[0], x1])
     st.plotly_chart(fig, width="stretch")
 
 
-def detail_view(r: se.ScanResult, df: pd.DataFrame):
+def live_strip(r: se.ScanResult, quote: dict):
+    lv = r.levels
+    ltp = quote["ltp"]
+    parts = [f"<b>{'Live' if nse.market_open() else 'Last traded'} ₹{ltp:,.2f}</b>"
+             f" ({(quote.get('pct') or 0):+.2f}%) · NSE {quote.get('time', '')}"]
+    if lv.trigger_price:
+        parts.append(f"vs trigger {lv.trigger_price:,.1f}: {(ltp / lv.trigger_price - 1) * 100:+.1f}%")
+    parts.append(f"vs entry zone {lv.entry_low:,.1f}–{lv.entry_high:,.1f}")
+    parts.append(f"vs stop {lv.stop:,.1f}: {(ltp / lv.stop - 1) * 100:+.1f}%")
+    st.markdown(f"<div style='background:#e8f0fe;border-left:5px solid {BLUE};padding:8px 12px;border-radius:6px;"
+                f"margin-bottom:8px'>📡 " + " · ".join(parts) +
+                "<br><span class='small'>Checks use daily closes; the live price is for monitoring the levels.</span></div>",
+                unsafe_allow_html=True)
+
+
+def detail_view(r: se.ScanResult, df: pd.DataFrame, quote=None, sources=None, notes=None, actions=None):
     if not r.ok:
         st.error(f"{r.symbol}: {r.error}")
         return
     verdict_banner(r)
+    if quote:
+        live_strip(r, quote)
+    if actions:
+        st.warning("Upcoming corporate actions (NSE): " + "; ".join(f"{a['exDate']} — {a.get('purpose', '')}" for a in actions))
     c1, c2 = st.columns([3, 2])
     with c1:
         st.subheader("Scorecard — 10 checks")
@@ -260,6 +341,12 @@ def detail_view(r: se.ScanResult, df: pd.DataFrame):
         for x in r.change_conditions:
             st.markdown(f"- {x}")
     chart(r, df)
+    if sources:
+        with st.expander("Data sources for this scan"):
+            for x in sources:
+                st.markdown(f"- {x}")
+            for x in notes or []:
+                st.markdown(f"- ℹ️ {x}")
 
 
 # 5. Main ----------------------------------------------------------------
@@ -295,7 +382,7 @@ def main():
         except Exception:
             st.caption("Backdrop unavailable right now.")
 
-    tab_scan, tab_one, tab_help = st.tabs(["🔎 Watchlist scan", "📈 Single stock", "ℹ️ Method"])
+    tab_scan, tab_one, tab_bt, tab_help = st.tabs(["🔎 Watchlist scan", "📈 Single stock", "🧪 Backtest", "ℹ️ Method"])
 
     # ---- Watchlist scan ----
     with tab_scan:
@@ -398,17 +485,21 @@ def main():
                 st.warning("No matching NSE scrip found.")
         if chosen:
             with st.spinner(f"Analysing {chosen}…"):
-                prices = cached_prices((chosen,))
-                df = prices.get(chosen)
-                if df is None:
-                    st.error(f"No price data for {chosen}.")
+                df, nifty, vix, acts, quote, sources, notes = single_company(chosen)
+                if df is None or df.empty:
+                    st.error(f"No price data for {chosen} from Yahoo or NSE.")
                 else:
-                    nifty, vix = market_context()
-                    sec_name = cached_sector(chosen)
+                    sec_name, sec = sector_for(chosen)
                     res_d, exd = cached_events(chosen)
-                    r = se.analyse(chosen, df, nifty, vix, sector_series(sec_name), sec_name, res_d, exd,
+                    if acts:
+                        exd = min(date.fromisoformat(a["exDate"]) for a in acts)
+                    r = se.analyse(chosen, df, nifty, vix, sec, sec_name, res_d, exd,
                                    **st.session_state.get("gate", {}))
-                    detail_view(r, df)
+                    detail_view(r, df, quote, sources, notes, acts)
+
+    # ---- Backtest ----
+    with tab_bt:
+        backtest_ui.render(lambda q_: sym.resolve(q_, cached_master()), sector_for, bt_fill)
 
     # ---- Method ----
     with tab_help:
@@ -434,7 +525,13 @@ def main():
 **Levels** are arithmetic from past prices: entry zone, trigger, stop (daily-close basis, capped at 4.5%),
 +6% / +8% targets from the entry midpoint, and reward:risk.
 
-**Data**: Yahoo Finance (NSE daily OHLCV, NIFTY 50, NSE sector indices, India VIX, results/ex-dividend calendar).
+**Data sources**
+- **Yahoo Finance** (yfinance): NSE daily OHLCV, NIFTY 50, NSE sector indices, India VIX, results/ex-dividend calendar — all scans.
+- **NSE MCP `nse-bhavcopy`** — *single-company scans only*: fills missing or lagging sessions (split/bonus-adjusted with NSE's factors),
+  NIFTY 50 / India VIX gaps, and upcoming corporate actions (dividend, bonus, split ex-dates).
+- **NSE MCP `cm-market`** — *single-company scans only*: live / last traded price shown against the levels.
+- The watchlist / NIFTY 500 scan and the weekly backtest use Yahoo only (speed and consistency).
+
 Results dates from Yahoo can be missing or stale — always confirm on the NSE filing.
 """)
 

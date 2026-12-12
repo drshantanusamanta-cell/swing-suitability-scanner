@@ -12,6 +12,11 @@ with entry zone, trigger, stop, +6% / +8% targets and reward:risk for every stoc
 |---|---|
 | `app.py` | The Streamlit app (watchlist scan, single-stock view, method page) |
 | `swing_engine.py` | The 10 checks, verdict and levels. Contains no Streamlit code, so a FastAPI + React front-end can reuse it |
+| `backtest.py` | Walk-forward backtest engine. It replays `swing_engine.analyse()` on data cut at each date, so no future data is used |
+| `backtest_ui.py` | Backtest tab: stored NIFTY 500 results and a live single-stock backtest |
+| `run_backtest.py` | Full NIFTY 500 backtest job (run weekly by GitHub Actions; writes `backtest/`) |
+| `.github/workflows/weekly-backtest.yml` | Sunday 06:47 IST schedule plus a manual "Run workflow" button |
+| `nse_mcp.py` | NSE MCP connections (`nse-bhavcopy`, `cm-market`), used for single-company scans only |
 | `data_fetch.py` | Yahoo Finance data (NSE prices, NIFTY 50, sector indices, India VIX, results dates) |
 | `symbols.py` | Symbol picker: an exact symbol opens directly, otherwise you get a list of probable scrips |
 | `nifty500_constituents.csv` | Default watchlist: the NSE NIFTY 500 list (same file as the Forward Matrix app, 8 Dec 2026). Industry sets each stock's sector index |
@@ -40,13 +45,23 @@ No API keys or secrets are needed.
   - `sector_index`: for example `NIFTY METAL`. Enables relative strength against the sector.
   - `results_date`: `dd-mm-yyyy`. Overrides Yahoo's date, which can be missing or stale.
 - Filter by verdict and minimum passes, download the CSV, and open any stock for its scorecard, levels and chart.
-- **Single stock:** type a symbol or company name.
+- **Single stock:** type a symbol or company name. NSE's own servers fill missing or lagging sessions,
+  flag upcoming dividend/bonus/split ex-dates and show the live price against your levels.
+- **Backtest:** the NIFTY 500 results are refreshed weekly by GitHub Actions. You can also backtest any one stock live.
+  Rules: entry at the next open, a daily-close stop exiting at the next open, half the position out at +6% and half at +8%,
+  a 30-session time stop, a 63-session hard exit and 0.25% round-trip cost. Results are compared with a trend-only
+  trader and with NIFTY.
+  Known limits: today's NIFTY 500 list is used for every year (survivorship bias), and results dates aren't modelled.
 
 ## Running locally
 ```bash
 pip install -r requirements.txt
 streamlit run app.py
 ```
+
+## Weekly backtest
+The workflow in `.github/workflows/weekly-backtest.yml` runs every Sunday and commits fresh `backtest/` files.
+Streamlit Cloud then redeploys automatically. To run it now, open **Actions → Weekly NIFTY 500 backtest → Run workflow**.
 
 ## Notes
 - Yahoo data can lag by a session. Confirm results dates on the NSE filing.

@@ -46,6 +46,7 @@ class Check:
 @dataclass
 class Levels:
     mode: str                      # "now" or "trigger"
+    kind: str                      # "now" | "breakout" | "pullback" | "trend" | "momentum"
     entry_low: float
     entry_high: float
     trigger: str
@@ -178,6 +179,7 @@ def analyse(
     base_pass: float = 0.55,
     base_caution: float = 0.40,
     base_blocks: bool = True,
+    assume_event_clear: bool = False,
 ) -> ScanResult:
     """
     df: daily OHLCV with DatetimeIndex and columns open, high, low, close, volume.
@@ -348,7 +350,10 @@ def analyse(
 
         # 9 Event risk -----------------------------------------------------------
         notes = []
-        if results_date:
+        if assume_event_clear:
+            s, r = PASS, "Backtest mode: results timing not modelled (assumed clear)"
+            notes.append("Assumed clear (backtest)")
+        elif results_date:
             days = (results_date - today).days
             notes.append(f"Results {results_date:%d %b %Y} ({days} d)")
             if 0 <= days <= 21:
@@ -428,20 +433,21 @@ def _levels(verdict, st, close, d20, d50, support, rsi14, res_levels, vol20, pl)
     if verdict == "Suitable now":
         lo, hi = close * 0.995, close * 1.005
         stop, mode, trig, tp = support * 0.995, "now", "Setup passes now - enter in zone", None
+        kind = "now"
     elif st[4] != PASS:
         # ceiling too close -> wait for a breakout above the first ceiling that clears the DMAs
         floor = max(close, d20, d50) * 1.002
         above = [x for x in res_levels if x > floor]
         tp = above[0] if above else max(close, d20, d50) * 1.03
         lo, hi = tp * 1.002, tp * 1.015
-        mode = "trigger"
+        mode, kind = "trigger", "breakout"
         trig = f"Daily close above {tp:.1f} with {vol_req}"
         below = [x for x in [d20, d50] + lows if x < lo * 0.985]
         stop = max(below) * 0.995 if below else lo * 0.955
     elif d20 < close and (rsi14 > 68 or st[5] != PASS):
         # room above but price is stretched / stop too far -> buy the pullback to the 20 DMA
         lo, hi = d20, d20 * 1.01
-        tp, mode = d20, "trigger"
+        tp, mode, kind = d20, "trigger", "pullback"
         trig = f"Pullback to the 20 DMA (~{d20:.1f}) that holds on a daily close, then a green day"
         below = [x for x in [d50] + lows if x < lo * 0.985]
         stop = max(below) * 0.995 if below else lo * 0.955
@@ -450,9 +456,11 @@ def _levels(verdict, st, close, d20, d50, support, rsi14, res_levels, vol20, pl)
         lo, hi = close * 0.995, close * 1.005
         mode = "trigger"
         if st[1] != PASS:
+            kind = "trend"
             tp = max(d50, close) * 1.002
             trig = f"Trend confirmation: daily close above the 50 DMA ({d50:.1f}) with the 50 DMA turning up"
         else:
+            kind = "momentum"
             tp = close * 1.02
             trig = f"Momentum confirmation: daily close above {tp:.1f} with RSI > 50 and {vol_req}"
         lo, hi = tp, tp * 1.01
@@ -465,7 +473,7 @@ def _levels(verdict, st, close, d20, d50, support, rsi14, res_levels, vol20, pl)
     risk = mid - stop
     rr6, rr8 = (t6 - mid) / risk, (t8 - mid) / risk
     in_band = [x for x in res_levels if mid < x <= t8]
-    return Levels(mode, lo, hi, trig, tp, stop, stop_pct, t6, t8, rr6, rr8, in_band)
+    return Levels(mode, kind, lo, hi, trig, tp, stop, stop_pct, t6, t8, rr6, rr8, in_band)
 
 
 def _change_conditions(st, lv: Levels, lo52, d50, results_date) -> list[str]:
